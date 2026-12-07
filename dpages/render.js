@@ -170,7 +170,11 @@ function parse(source, members, h, found) {
       const children = (items = t.tokens, allow = mentions) => walk(items || [], allow, depth + 1);
       switch (t.type) {
         case 'space': return '';
-        case 'text': return t.tokens ? children() : mentions ? withMentions(t.text) : t.text;
+        case 'text': {
+          // Decode TipTap's Markdown entities only as text, never as markup.
+          const text = t.text.replace(/&(amp|lt|gt|nbsp);/g, (_, key) => ({ amp: '&', lt: '<', gt: '>', nbsp: '\u00a0' })[key]);
+          return t.tokens ? children() : mentions ? withMentions(text) : text;
+        }
         case 'escape': return t.text;
         case 'paragraph': return h('p', {}, children());
         case 'heading': return h('h' + t.depth, {}, children());

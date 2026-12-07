@@ -351,7 +351,7 @@ const { create, read, leaveTask } = (() => {
       parent.replaceChildren();
       if (up) parent.append(open(up, 'Родительская задача · '),
         remove('Отвязать от родительской задачи', () => change(t, { parentId: null })));
-      const children = all.filter((x) => x.parentId === t.id);
+      const children = all.filter((x) => x.parentId === t.id).sort((a, b) => a.number - b.number);
       const done = children.filter((x) => x.status === 'done').length;
       const progress = el('progress');
       progress.setAttribute('aria-label', 'Выполнение подзадач');

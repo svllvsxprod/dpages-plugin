@@ -45,7 +45,7 @@ const attachments = {
 const status = { type: 'string', description: 'backlog = ideas without a commitment, todo = planned (default for new tasks).', enum: ['backlog', 'todo', 'doing', 'review', 'done'] };
 const priority = { type: 'string', enum: ['none', 'low', 'normal', 'high', 'urgent'] };
 const projectId = { type: ['string', 'null'], description: 'Project ID, or null for no project.' };
-const parentId = { ...id, type: ['string', 'null'], description: 'Direct parent task ID in the same project. Use null for a root task. Creation inherits the parent project when omitted.' };
+const parentId = { ...id, type: ['string', 'null'], description: 'Direct parent task ID in the same project. Listing a specific parent returns children oldest first. Use null for a root task. Creation inherits the parent project when omitted.' };
 const links = description => ({ type: 'array', items: id, uniqueItems: true, description });
 const taskFields = {
   parentId,
@@ -234,7 +234,7 @@ export const tools = [
 
   tool(
     'tasks_list',
-    'Search task summaries and discover team usernames. Includes direct child IDs and progress, unfinished prerequisites (blockedByIds), dependentIds and incomingRelatedIds across the full workspace. Includes backlog unless filtered. For overdue work combine openOnly and dueBefore. Use task_get for the full discussion and checklist.',
+    'Search task summaries and discover team usernames. Includes direct child IDs (oldest first) and progress, unfinished prerequisites (blockedByIds), dependentIds and incomingRelatedIds across the full workspace. Includes backlog unless filtered. For overdue work combine openOnly and dueBefore. Use task_get for the full discussion and checklist.',
     {
       query,
       parentId,
@@ -251,7 +251,7 @@ export const tools = [
     async (a, ctx) => {
       const search = a.query?.trim();
       const number = search?.match(/^[№#]?\s*(\d+)$/)?.[1];
-      const tasks = (await ctx.api('/api/tasks')).tasks;
+      const tasks = [...(await ctx.api('/api/tasks')).tasks].sort((a, b) => a.number - b.number);
       const graph = new Map(tasks.map(t => [t.id, {
         childIds: [], completedChildren: 0, blockedByIds: [], dependentIds: [], incomingRelatedIds: [],
       }]));
@@ -282,13 +282,16 @@ export const tools = [
             (a.assignee === undefined || (a.assignee ? people.includes(a.assignee) : !people.length)) &&
             (String(t.number) === number || matches(search, t.title, t.description, ...t.checklist.map(i => i.text)))
           );
-        })
-        .sort(
+        });
+      // A specific parent's children keep creation order, including across pages.
+      if (!a.parentId) {
+        rows.sort(
           (a, b) =>
             priority.enum.indexOf(b.priority) - priority.enum.indexOf(a.priority) ||
             (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99') ||
             b.number - a.number
         );
+      }
       const result = paginate('tasks', rows, a);
       result.tasks = result.tasks.map(({ description, checklist, attachments, ...task }) => ({
         ...task,

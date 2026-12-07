@@ -21,7 +21,7 @@ function rpc(method,params={}){
     post({id,method,params});
   });
 }
-function error(e){$('#error').textContent=e.message}
+function error(e){if(!board)main.textContent='После входа нажмите «Обновить».';$('#error').textContent=e.message}
 async function act(fn){
   if(busy)return;
   busy=true;main.inert=true;$('#error').textContent='';
@@ -108,7 +108,7 @@ addEventListener('message',e=>{
   if(m.method==='ui/notifications/tool-result'&&m.params?._meta?.board&&!board)show(m.params._meta.board);
   if(m.method==='ui/resource-teardown')post({id:m.id,result:{}});
 });
-rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.1.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
   if(['dark','light'].includes(result.hostContext?.theme))document.documentElement.style.colorScheme=result.hostContext.theme;
   post({method:'ui/notifications/initialized',params:{}});
   new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);

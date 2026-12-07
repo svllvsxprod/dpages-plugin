@@ -165,8 +165,10 @@ async function saveEntry(args,ctx) {
   const previous = args.id ? await vaultEntry(ctx,args,key) : {};
   const fields = args.inputPath ? await readPrivateFields(ctx,args.inputPath) : {};
   if (args.generatePassword && Object.hasOwn(fields,'password')) throw Error('Choose either a supplied or generated password.');
+  if (args.generateSecondPassword && Object.hasOwn(fields,'secondPassword')) throw Error('Choose either a supplied or generated second password.');
   const plain = fieldsOf({...previous,...fields,...pick(args,['title','projectId'])});
   if (args.generatePassword) plain.password = randomBytes(24).toString('base64url');
+  if (args.generateSecondPassword) plain.secondPassword = randomBytes(24).toString('base64url');
   if (plain.projectId && plain.projectId!==previous.projectId) await get(ctx,'projects',{id:plain.projectId});
   const id = args.id ?? newRecordId();
   const sealed = await encryptRecord(key,id,plain);
@@ -175,18 +177,46 @@ async function saveEntry(args,ctx) {
     : await post(ctx,'/api/vault/records',{id,...sealed});
   return metadata(result,plain);
 }
-tool('vault_list','List unlocked vault metadata by title, project or ID. No credential values returned.',
-  {...filters,projectId},[],async (args,ctx)=>{
+function publicHost(value) {
+  // Paths, user info, fragments and query strings may contain private tokens.
+  try { return new URL(value.includes('://') ? value : 'https://'+value).host; }
+  catch { return ''; }
+}
+async function privateQuery(ctx,path) {
+  const bytes = await ctx.upload(path,16384);
+  try {
+    const value = new TextDecoder('utf-8',{fatal:true}).decode(bytes).trim();
+    if (!value) throw Error();
+    return value;
+  } catch { throw Error('Provide nonempty UTF-8 text in the private search file.'); }
+  finally { bytes.fill(0); }
+}
+tool('vault_list','Search unlocked vault entries locally. Returns metadata only. Never send private login values or sensitive URLs in chat. Passwords and notes are never searched.',
+  {...filters,projectId,
+    query:{...str,description:'Case-insensitive title, ID, project ID, login or URL host substring. Use only non-sensitive terms.'},
+    queryPath:{...inputPath,description:'Instead of query, read private search text from a UTF-8 file. Also searches the full URL locally.'}},
+  [],async ({query,queryPath,...args},ctx)=>{
+    if (queryPath && query!==undefined) throw Error('Choose either query or queryPath.');
     const key = await ctx.vaultKey();
+    const needle = (queryPath ? await privateQuery(ctx,queryPath) : query ?? '').trim().toLocaleLowerCase('ru');
+    const matches = (...values) => !needle || values.some(value=>value.toLocaleLowerCase('ru').includes(needle));
     const rows = [];
     for (const row of (await ctx.api('/api/vault')).records) {
       if (args.id && row.id!==args.id) continue;
-      try { rows.push(metadata(row,fieldsOf(await decryptRecord(key,row.id,row)))); }
-      catch { rows.push({id:row.id,revision:row.revision,unreadable:true}); }
+      let plain;
+      try { plain = fieldsOf(await decryptRecord(key,row.id,row)); }
+      catch {
+        if (matches(row.id)) rows.push({id:row.id,revision:row.revision,unreadable:true});
+        continue;
+      }
+      if (matches(row.id,plain.title,plain.projectId,plain.login,queryPath ? plain.url : publicHost(plain.url))) {
+        rows.push(metadata(row,plain));
+      }
     }
     return page(rows,args);
   },'read');
 const privateFields = {title,projectId,generatePassword:{...bool,description:'Generate a new 32-character primary password. Replaces the current value.'},
+  generateSecondPassword:{...bool,description:'Generate an independent 32-character secondary password. Replaces only the secondary value. Can be combined with generatePassword.'},
   inputPath:{...inputPath,description:'Private UTF-8 JSON object. Allowed fields: '+Object.keys(limits).join(', ')+'. Never paste credentials into chat.'}};
 tool('vault_create','Create an encrypted entry. Supply title directly or inside private JSON. Requires local vault unlock.',
   privateFields,[],saveEntry,'create');

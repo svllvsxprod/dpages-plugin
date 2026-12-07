@@ -16,8 +16,8 @@ export const tools = [{
   async run(_,ctx) {
     const data = await ctx.api('/api/workspace');
     const projects = data.projects.map(({id,title})=>({id,title}));
-    const tasks = data.tasks.map(({id,title,number,status,projectId,assignees,dueDate,priority,assignee})=>
-      ({id,title,number,status,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority}));
+    const tasks = data.tasks.map(({id,title,number,status,projectId,assignees,dueDate,priority,assignee,checklist=[],commentCount=0,attachments=[]})=>
+      ({id,title,number,status,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority,commentCount,files:attachments.length,steps:checklist.length,completed:checklist.filter(step=>step.done).length}));
     const url = ctx.origin + '/#tracker';
     const open = tasks.filter(t=>t.status!=='done').length;
     return {content:[{type:'text',text:'dpages · '+projects.length+' проектов · '+open+' открытых задач. '+url}],

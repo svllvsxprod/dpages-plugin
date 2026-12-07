@@ -1,18 +1,18 @@
 <!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>dpages · Трекер</title>
-<style>
-:root{color-scheme:light dark;font:14px/1.48 system-ui;color:var(--color-text-primary,CanvasText);--line:color-mix(in srgb,currentColor 16%,transparent);--soft:color-mix(in srgb,currentColor 5%,transparent)}
-*{box-sizing:border-box}body{margin:0;padding:14px;overflow-wrap:anywhere}header,.row,label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{margin-bottom:14px}strong{font-size:22px;letter-spacing:-1px}strong:before{content:'d';display:inline-grid;place-items:center;width:29px;height:29px;margin-right:7px;background:#290c30;color:#d2b5ff;border-radius:9px;box-shadow:inset 0 3px #cefa68}
-small{opacity:.75}button,select,input,textarea{color:inherit;background:Canvas;border:1px solid var(--line);border-radius:10px;padding:8px 11px;font:inherit;max-width:100%}button,select{cursor:pointer}button:hover{border-color:#a48ad5}button:disabled{opacity:.55}.primary{background:#62429d;color:white}header small,.grow{flex:1}main,form,article{display:grid;gap:12px;min-width:0}textarea{width:100%;min-height:78px;resize:vertical}.board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}section{min-width:0;background:var(--soft);padding:10px;border-radius:13px}section b:before{content:'';display:inline-block;width:9px;height:9px;background:var(--dot);border-radius:50%;margin-right:6px}.card{display:grid;gap:5px;text-align:left;width:100%;margin-top:10px;padding:12px}.card span{font-weight:600}h2,p{margin:0;white-space:pre-wrap}h2{font-size:19px}article{border-top:1px solid var(--line);padding-top:12px}#error{color:light-dark(#a02926,#ffa89e);margin-bottom:8px}label input{accent-color:#7247b0}select{min-width:0}input[type=search]{width:140px}@media(max-width:720px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:420px){.board{grid-template-columns:1fr}body{padding:9px}}
-</style>
-<header><strong>dpages</strong><small id="user"></small><button id="refresh">Обновить</button><button id="open">В хаб ↗</button></header>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>dpages · Задачи</title>
+<style>/*styles*/</style></head>
+<body>
+<header class="top"><button class="brand" aria-label="Разделы хаба" aria-haspopup="dialog" title="Разделы хаба"><img width="32" height="32" src="__LOGO__" alt="">dpages</button>
+<div id="user"></div><button id="refresh" aria-label="Обновить" title="Обновить"></button>
+<button id="open" aria-label="Открыть в хабе" title="Открыть в хабе">В хаб</button></header>
 <div id="error" role="alert"></div><main>Подключаем доску…</main>
 <script>
 'use strict';
 const $=s=>document.querySelector(s), main=$('main'), pending=new Map();
 const stages={todo:['В планах','#9a99aa'],doing:['В работе','#9873dd'],review:['Проверка','#d59946'],done:['Готово','#43ae85']};
 let seq=0,board,filter='',query='',detail,busy=false;
+function applyTheme(ctx){if(['dark','light'].includes(ctx?.theme))document.documentElement.style.colorScheme=ctx.theme}
 function post(msg){parent.postMessage({jsonrpc:'2.0',...msg},'*')}
 function rpc(method,params={}){
   return new Promise((resolve,reject)=>{
@@ -24,8 +24,8 @@ function rpc(method,params={}){
 function error(e){if(!board)main.textContent='После входа нажмите «Обновить».';$('#error').textContent=e.message}
 async function act(fn){
   if(busy)return;
-  busy=true;main.inert=true;$('#error').textContent='';
-  try{await fn()}catch(e){error(e)}finally{busy=false;main.inert=false}
+  busy=true;main.setAttribute('aria-busy','true');$('#error').textContent='';
+  try{await fn()}catch(e){error(e)}finally{busy=false;main.removeAttribute('aria-busy')}
 }
 async function call(name,args={}){
   const result=await rpc('tools/call',{name:'dpages_'+name,arguments:args});
@@ -36,82 +36,42 @@ function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.te
 function group(tag,cls,...nodes){const n=el(tag,null,cls);n.append(...nodes);return n}
 const row=(...nodes)=>group('div','row',...nodes);
 function btn(text,fn,cls){const b=el('button',text,cls);b.type='button';b.onclick=()=>act(fn);return b}
-function select(label,items,value){
-  const s=el('select');s.setAttribute('aria-label',label);
-  for(const [id,title] of items)s.add(new Option(title,id));
-  s.value=value;return s;
-}
+
 const projects=()=>board.projects.map(p=>[p.id,p.title]);
-function people(selected){
-  const list=row();
-  for(const name of board.users){const box=el('input');box.type='checkbox';box.value=name;box.checked=selected.includes(name);list.append(group('label','',box,name))}
-  return list;
-}
-const assigned=list=>Array.from(list.querySelectorAll(':checked'),n=>n.value);
-function show(data){
-  board=data;detail=null;$('#user').textContent=data.user;
-  const project=select('Проект',[['','Все проекты'],...projects()],filter);
-  const search=el('input',null,'grow');search.type='search';search.placeholder='Найти задачу';search.value=query;
-  const grid=el('div',null,'board');
-  function render(){
-    grid.replaceChildren();
-    for(const [key,[label,color]] of Object.entries(stages)){
-      const tasks=board.tasks.filter(t=>t.status===key&&(!filter||t.projectId===filter)&&[t.title,t.number,...t.assignees].join(' ').toLowerCase().includes(query.toLowerCase()));
-      const col=el('section');col.style.setProperty('--dot',color);col.append(el('b',label+' · '+tasks.length));
-      for(const t of tasks){
-        const card=btn('',()=>read(t.id),'card');
-        card.append(el('small','#'+t.number+' · '+(board.projects.find(p=>p.id===t.projectId)?.title||'Без проекта')),el('span',t.title),el('small',[t.assignees.join(', ')||'Без исполнителя',t.dueDate].filter(Boolean).join(' · ')));
-        col.append(card);
-      }
-      grid.append(col);
-    }
+/*components*/
+$('.brand').append(icon('chevron'));
+$('.brand').onclick=()=>{
+  if(!board)return;
+  const panel=el('dialog',null,'hub-links');
+  panel.setAttribute('aria-label','Разделы хаба');
+  panel.append(group('div','heading',el('h2','Разделы хаба'),control('Закрыть','close',()=>panel.close())),
+    el('p','Открыть раздел на сайте dpages. В чате можно управлять каждым разделом через плагин.'));
+  for(const [route,title] of Object.entries({projects:'Проекты',tracker:'Трекер',clients:'Кабинеты заказчиков',finance:'Финансы',documents:'Документы',notes:'Заметки',vault:'Доступы',infrastructure:'Инфраструктура'})){
+    const link=btn(title,()=>{panel.close();return rpc('ui/open-link',{url:new URL('#'+route,board.url).href})});
+    link.append(icon('external'));panel.append(link);
   }
-  project.onchange=()=>{filter=project.value;render()};search.oninput=()=>{query=search.value;render()};
-  main.replaceChildren(row(project,search,btn('+ Задача',create,'primary')),grid);render();
-}
-async function reload(){show(await call('workspace'))}
-function create(){
-  const title=el('input');title.placeholder='Название задачи';title.maxLength=150;
-  const desc=el('textarea');desc.placeholder='Описание · Markdown';
-  const project=select('Проект',[['','Без проекта'],...projects()],filter),members=people([]),requestId=crypto.randomUUID();
-  main.replaceChildren(row(btn('← Доска',()=>show(board)),el('h2','Новая задача')),title,desc,project,el('b','Исполнители'),members,
-    btn('Создать задачу',async()=>{
-      if(!title.value.trim())throw Error('Введите название задачи.');
-      const t=await call('task_create',{title:title.value.trim(),description:desc.value,projectId:project.value||null,assignees:assigned(members),requestId});
-      await read(t.id);
-    },'primary'));title.focus();
-}
-async function read(id){
-  const {task:t,activity}=await call('task_get',{id});detail=id;
-  const status=select('Этап',Object.entries(stages).map(([k,v])=>[k,v[0]]),t.status),members=people(t.assignees);
-  const checks=el('div');
-  for(const step of t.checklist){const box=el('input');box.type='checkbox';box.checked=step.done;checks.append(group('label','',box,step.text))}
-  const save=btn('Сохранить',async()=>{
-    await call('task_update',{id,revision:t.revision,status:status.value,assignees:assigned(members),checklist:t.checklist.map(({id,text},i)=>({id,text,done:checks.children[i].firstChild.checked}))});
-    await read(id);
-  },'primary');
-  const comment=el('textarea');comment.placeholder='Комментарий · @участник';const requestId=crypto.randomUUID();
-  const send=btn('Отправить',async()=>{
-    if(!comment.value.trim())throw Error('Введите комментарий.');
-    await call('comment_create',{taskId:id,text:comment.value,requestId});
-    await read(id);
-  });
-  main.replaceChildren(row(btn('← Доска',reload),el('small','#'+t.number)),el('h2',t.title),el('p',t.description),row(status,members),checks,row(save),el('b','Обсуждение'));
-  for(const c of activity.filter(c=>c.type==='comment'&&!c.deleted))main.append(group('article','',el('small',c.author),el('p',c.text)));
-  main.append(comment,row(send));
-}
-$('#refresh').onclick=()=>act(()=>detail?read(detail):reload());
+  panel.onclick=e=>{
+    const r=panel.getBoundingClientRect();
+    if(e.target===panel&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))panel.close();
+  };
+  panel.addEventListener('close',()=>panel.remove(),{once:true});
+  document.body.append(panel);panel.showModal();
+};
+$('#refresh').append(icon('refresh'));
+$('#open').append(icon('external'));
+$('#refresh').onclick=()=>act(()=>leaveTask(()=>detail?read(detail):reload()));
 $('#open').onclick=()=>act(()=>board&&rpc('ui/open-link',{url:board.url+(detail?'?task='+encodeURIComponent(detail)+'&view=full':'')}));
 addEventListener('message',e=>{
   const m=e.data;if(e.source!==parent||m?.jsonrpc!=='2.0')return;
   if(pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id);return}
   if(m.method==='ui/notifications/tool-result'&&m.params?._meta?.board&&!board)show(m.params._meta.board);
+  if(m.method==='ui/notifications/host-context-changed')applyTheme(m.params);
   if(m.method==='ui/resource-teardown')post({id:m.id,result:{}});
 });
-rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.1.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
-  if(['dark','light'].includes(result.hostContext?.theme))document.documentElement.style.colorScheme=result.hostContext.theme;
+rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
+  applyTheme(result.hostContext);
   post({method:'ui/notifications/initialized',params:{}});
   new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);
   setTimeout(()=>{if(!board)act(reload)},400);
 }).catch(error);
-</script></html>
+</script></body></html>

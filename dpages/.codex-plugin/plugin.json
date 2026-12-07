@@ -1,0 +1,40 @@
+{
+  "name": "dpages",
+  "version": "1.0.0",
+  "description": "Управление рабочим пространством dpages от имени участника команды.",
+  "author": {
+    "name": "dpages"
+  },
+  "homepage": "https://dpages.top",
+  "keywords": [
+    "dpages",
+    "tracker",
+    "projects",
+    "трекер",
+    "задачи"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.codex.json",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "dpages",
+    "shortDescription": "Проекты, задачи и финансы вашей команды",
+    "longDescription": "Откройте доску, назначьте исполнителей, приложите макет или ответьте коллеге прямо из чата. Работайте с документами, расчётами и кабинетами заказчиков с правами своего аккаунта dpages.",
+    "developerName": "dpages",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "websiteURL": "https://dpages.top",
+    "defaultPrompt": [
+      "Открой мою доску задач в dpages",
+      "Что требует моего ответа и какие сроки близко?",
+      "Подготовь сводку по проекту для заказчика"
+    ],
+    "brandColor": "#7052A3",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  },
+  "repository": "https://github.com/svllvsxprod/dpages-plugin"
+}

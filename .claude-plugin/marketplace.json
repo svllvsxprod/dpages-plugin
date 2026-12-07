@@ -1,0 +1,10 @@
+{
+  "name": "dpages-team",
+  "description": "Плагины командного пространства dpages",
+  "owner": { "name": "dpages" },
+  "plugins": [{
+    "name": "dpages",
+    "source": "./dpages",
+    "description": "Задачи, проекты, финансы и документы команды dpages"
+  }]
+}

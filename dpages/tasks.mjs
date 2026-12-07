@@ -1,0 +1,382 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { basename, extname } from 'node:path';
+
+const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const string = (description, extra = {}) => ({ type: 'string', description, ...extra });
+const integer = { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER };
+const id = string('Record ID returned by the hub.', { pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$' });
+const revision = { ...integer, description: 'Revision from the last read. If stale, review changes before editing.' };
+const title = string('Title', { minLength: 1, maxLength: 150 });
+const requestId = string('Use a unique UUID per creation and reuse it on retries.', {
+  pattern: '^[a-zA-Z0-9_-]{1,64}$',
+});
+const page = {
+  offset: { type: 'integer', minimum: 0 },
+  limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Default 25.' },
+};
+const query = string('Case-insensitive search.');
+const destination = string(
+  'New output file in the configured dpages files directory. Existing files are never overwritten.',
+  { minLength: 1 }
+);
+const projectFields = {
+  title,
+  category: string('Category', { maxLength: 60 }),
+  description: string('Project summary', { maxLength: 2000 }),
+  url: string('HTTPS address or empty string', { maxLength: 2048 }),
+  previewPath: string(
+    'Still WebP image in the configured dpages files directory (up to 8 MiB, 4096 × 4096). Export other formats as WebP first.',
+    { minLength: 1 }
+  ),
+};
+const markdown = string('Markdown, including links, tables, code and @username mentions.', { maxLength: 32000 });
+const attachments = {
+  type: 'array',
+  maxItems: 8,
+  description:
+    'Replace attachments in order. Keep existing files using {id}, add local files using {path,name?,mime?}. Omit to preserve all. Empty array removes all. Combined limit 16 MiB.',
+  items: object({
+    id,
+    path: string('Path in the configured dpages files directory.', { minLength: 1 }),
+    name: string('Display filename'),
+    mime: string('Media type'),
+  }),
+};
+const status = { type: 'string', enum: ['todo', 'doing', 'review', 'done'] };
+const priority = { type: 'string', enum: ['none', 'low', 'normal', 'high', 'urgent'] };
+const projectId = { type: ['string', 'null'], description: 'Project ID, or null for no project.' };
+const taskFields = {
+  title,
+  projectId,
+  status,
+  priority,
+  description: markdown,
+  dueDate: string('YYYY-MM-DD or empty string to clear.'),
+  assignees: {
+    type: 'array',
+    items: string('Team username'),
+    description: 'Replace all assignees. Empty array unassigns.',
+  },
+  checklist: {
+    type: 'array',
+    maxItems: 80,
+    description:
+      'Replace checklist in this order. Include each existing item ID, text and done flag to retain it. Omit ID for a new item. Omitted items are removed.',
+    items: object(
+      {
+        id: string('Existing item ID'),
+        text: string('Step', { minLength: 1, maxLength: 300 }),
+        done: { type: 'boolean', description: 'Defaults to false.' },
+      },
+      ['text']
+    ),
+  },
+  attachments,
+};
+const commentKey = { taskId: id, id: { ...integer, description: 'Comment ID in task activity.' }, revision };
+
+function tool(name, description, properties, required, run, mode = 'write') {
+  return {
+    name: 'dpages_' + name,
+    description,
+    inputSchema: object(properties, required),
+    run,
+    annotations: { readOnlyHint: mode === 'read', destructiveHint: mode === 'write', openWorldHint: true },
+  };
+}
+function paginate(key, rows, { offset = 0, limit = 25 }) {
+  return { [key]: rows.slice(offset, offset + limit), total: rows.length, offset };
+}
+const matches = (needle, ...values) =>
+  !needle ||
+  values.some(v =>
+    String(v ?? '')
+      .toLowerCase()
+      .includes(needle.toLowerCase())
+  );
+async function project(ctx, id) {
+  const found = (await ctx.api('/api/workspace')).projects.find(p => p.id === id);
+  if (!found) throw new Error('Project not found.');
+  return found;
+}
+async function projectBody(ctx, { id, previewPath, clearPreview, ...changes }) {
+  if (clearPreview && previewPath) throw new Error('Choose either previewPath or clearPreview.');
+  const body = {};
+  // The HTTP endpoint replaces all project fields. Carry forward omitted fields
+  // while retaining the caller's revision so a concurrent edit still conflicts.
+  if (id) {
+    const current = await project(ctx, id);
+    for (const key of ['title', 'category', 'description', 'url']) body[key] = current[key];
+  }
+  if (clearPreview) body.previewBase64 = null;
+  if (previewPath) body.previewBase64 = (await ctx.upload(previewPath, 8 * 1024 * 1024)).toString('base64');
+  return { ...body, ...changes };
+}
+const mimeTypes = new Map(
+  Object.entries({
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.pdf': 'application/pdf',
+    '.txt': 'text/plain',
+    '.md': 'text/markdown',
+    '.csv': 'text/csv',
+    '.json': 'application/json',
+    '.zip': 'application/zip',
+    '.mp4': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.mp3': 'audio/mpeg',
+  })
+);
+async function trackerBody(ctx, { id, taskId, ...body }) {
+  if (body.checklist) {
+    // The same logical create retried after a lost response must have identical item IDs.
+    const seed = body.requestId ?? randomUUID();
+    body.checklist = body.checklist.map((item, index) => ({
+      id:
+        item.id ??
+        createHash('sha256')
+          .update(seed + '/' + index)
+          .digest('hex')
+          .slice(0, 32),
+      text: item.text,
+      done: item.done ?? false,
+    }));
+  }
+  if (body.attachments) {
+    let remaining = 16 * 1024 * 1024;
+    const files = [];
+    for (const file of body.attachments) {
+      if (file.id && Object.keys(file).length === 1) {
+        files.push({ id: file.id });
+      } else {
+        if (!file.path || file.id) throw new Error('Use either {id} or {path,name?,mime?} per attachment.');
+        const bytes = await ctx.upload(file.path, remaining);
+        remaining -= bytes.length;
+        if (remaining < 0) throw new Error('Attachments exceed 16 MiB.');
+        const name = file.name || basename(file.path);
+        const mime = file.mime || mimeTypes.get(extname(name).toLowerCase()) || 'application/octet-stream';
+        files.push({ name, mime, data: bytes.toString('base64') });
+      }
+    }
+    body.attachments = files;
+  }
+  return body;
+}
+const taskPath = id => '/api/tasks/' + id;
+const comments = taskId => taskPath(taskId) + '/comments';
+const taskUrl = (ctx, id) => new URL('/#tracker?task=' + encodeURIComponent(id) + '&view=full', ctx.origin).href;
+const remove =
+  base =>
+  ({ id, revision }, ctx) =>
+    ctx.api(base + '/' + id, { method: 'DELETE', body: { revision } });
+async function download(ctx, path, destination) {
+  const bytes = await ctx.api(path, { binary: true });
+  return { path: await ctx.save(destination, bytes), size: bytes.length };
+}
+
+export const tools = [
+  tool(
+    'projects_list',
+    'Find projects and their IDs, links, cover metadata and revisions.',
+    { query, category: projectFields.category, ...page },
+    [],
+    async (a, ctx) =>
+      paginate(
+        'projects',
+        (await ctx.api('/api/workspace')).projects.filter(
+          p =>
+            (a.category === undefined || p.category === a.category) &&
+            matches(a.query, p.title, p.description, p.category, p.url)
+        ),
+        a
+      ),
+    'read'
+  ),
+  tool('project_get', 'Read one project by ID.', { id }, ['id'], ({ id }, ctx) => project(ctx, id), 'read'),
+  tool(
+    'project_create',
+    'Create a project, optionally with a cover.',
+    projectFields,
+    ['title'],
+    async (a, ctx) => ctx.api('/api/projects', { method: 'POST', body: await projectBody(ctx, a) }),
+    'add'
+  ),
+  tool(
+    'project_update',
+    'Edit selected project fields, replace the cover or remove it with clearPreview.',
+    { id, revision, ...projectFields, clearPreview: { type: 'boolean' } },
+    ['id', 'revision'],
+    async (a, ctx) => ctx.api('/api/projects/' + a.id, { method: 'PUT', body: await projectBody(ctx, a) })
+  ),
+  tool(
+    'project_delete',
+    'Delete a project after unlinking dependent records.',
+    { id, revision },
+    ['id', 'revision'],
+    remove('/api/projects')
+  ),
+  tool(
+    'project_preview_download',
+    'Save the project cover as a local WebP file.',
+    { id, destination },
+    ['id', 'destination'],
+    ({ id, destination }, ctx) => download(ctx, '/api/projects/' + id + '/preview', destination),
+    'add'
+  ),
+
+  tool(
+    'tasks_list',
+    'Search task summaries and discover team usernames. Use task_get for the full discussion and checklist.',
+    {
+      query,
+      projectId,
+      status,
+      priority,
+      ...page,
+      assignee: string('Team username, or empty string for unassigned.'),
+      dueBefore: string('Only deadlines strictly before YYYY-MM-DD.'),
+      openOnly: { type: 'boolean', description: 'Exclude done tasks.' },
+    },
+    [],
+    async (a, ctx) => {
+      const search = a.query?.trim();
+      const number = search?.match(/^[№#]?\s*(\d+)$/)?.[1];
+      const rows = (await ctx.api('/api/tasks')).tasks
+        .filter(t => {
+          const people = t.assignees ?? (t.assignee ? [t.assignee] : []);
+          return (
+            (a.projectId === undefined || t.projectId === a.projectId) &&
+            (!a.status || t.status === a.status) &&
+            (!a.priority || t.priority === a.priority) &&
+            (!a.openOnly || t.status !== 'done') &&
+            (!a.dueBefore || (t.dueDate && t.dueDate < a.dueBefore)) &&
+            (a.assignee === undefined || (a.assignee ? people.includes(a.assignee) : !people.length)) &&
+            (String(t.number) === number || matches(search, t.title, t.description, ...t.checklist.map(i => i.text)))
+          );
+        })
+        .sort(
+          (a, b) =>
+            priority.enum.indexOf(b.priority) - priority.enum.indexOf(a.priority) ||
+            (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99') ||
+            b.number - a.number
+        );
+      const result = paginate('tasks', rows, a);
+      result.tasks = result.tasks.map(({ description, checklist, attachments, ...task }) => ({
+        ...task,
+        descriptionPreview: description.slice(0, 240),
+        steps: checklist.length,
+        completedSteps: checklist.filter(i => i.done).length,
+        attachmentCount: attachments?.length ?? 0,
+        url: taskUrl(ctx, task.id),
+      }));
+      return { ...result, users: ctx.session.users };
+    },
+    'read'
+  ),
+  tool(
+    'task_get',
+    'Read a task, checklist, attachments, comments, replies, revisions and activity. Supply exactly one of id or number. For long discussions use activityOffset and activityLimit.',
+    {
+      id,
+      number: integer,
+      activityOffset: { type: 'integer', minimum: 0, description: 'Skip this many events, oldest first.' },
+      activityLimit: {
+        type: 'integer',
+        minimum: 1,
+        maximum: 100,
+        description: 'Maximum events to return. Omit for all remaining events.',
+      },
+    },
+    [],
+    async ({ id, number, activityOffset = 0, activityLimit }, ctx) => {
+      if (Boolean(id) === Boolean(number)) throw new Error('Provide either id or number.');
+      if (!id) id = (await ctx.api('/api/tasks')).tasks.find(t => t.number === number)?.id;
+      if (!id) throw new Error('Task not found.');
+      const { task, activity } = await ctx.api(taskPath(id) + '/activity');
+      return {
+        task,
+        url: taskUrl(ctx, id),
+        activityTotal: activity.length,
+        activityOffset,
+        activity: activity.slice(activityOffset, activityLimit ? activityOffset + activityLimit : undefined),
+      };
+    },
+    'read'
+  ),
+  tool(
+    'task_create',
+    'Create a task. Supply requestId for safe retries.',
+    { ...taskFields, requestId },
+    ['title'],
+    async (a, ctx) => ctx.api('/api/tasks', { method: 'POST', body: await trackerBody(ctx, a) }),
+    'add'
+  ),
+  tool(
+    'task_update',
+    'Edit selected task fields, move between stages, assign people, edit or reorder checklist items and manage attachments.',
+    { id, revision, ...taskFields },
+    ['id', 'revision'],
+    async (a, ctx) => ctx.api(taskPath(a.id), { method: 'PUT', body: await trackerBody(ctx, a) })
+  ),
+  tool(
+    'task_delete',
+    'Delete a task, including discussion and attachments.',
+    { id, revision },
+    ['id', 'revision'],
+    remove('/api/tasks')
+  ),
+  tool(
+    'task_attachment_download',
+    'Save a task or comment attachment to a new local file.',
+    { taskId: id, fileId: id, destination },
+    ['taskId', 'fileId', 'destination'],
+    ({ taskId, fileId, destination }, ctx) => download(ctx, taskPath(taskId) + '/attachments/' + fileId, destination),
+    'add'
+  ),
+  tool(
+    'comment_create',
+    'Post a task comment or reply. Use empty text for attachments only. Supply requestId for safe retries.',
+    {
+      taskId: id,
+      text: markdown,
+      replyTo: { ...integer, description: 'Parent comment ID.' },
+      attachments,
+      requestId,
+    },
+    ['taskId', 'text'],
+    async (a, ctx) => ctx.api(comments(a.taskId), { method: 'POST', body: await trackerBody(ctx, a) }),
+    'add'
+  ),
+  tool(
+    'comment_update',
+    'Edit your comment. Supply the complete text, even when only changing attachments.',
+    { ...commentKey, text: markdown, attachments },
+    ['taskId', 'id', 'revision', 'text'],
+    async (a, ctx) => ctx.api(comments(a.taskId) + '/' + a.id, { method: 'PUT', body: await trackerBody(ctx, a) })
+  ),
+  tool(
+    'comment_delete',
+    'Delete your comment and its attachments. Replies remain.',
+    commentKey,
+    ['taskId', 'id', 'revision'],
+    ({ taskId, id, revision }, ctx) => ctx.api(comments(taskId) + '/' + id, { method: 'DELETE', body: { revision } })
+  ),
+  tool(
+    'tracker_inbox',
+    'Read your latest 100 task notifications and unread count without marking anything read.',
+    {},
+    [],
+    (_, ctx) => ctx.api('/api/tracker/inbox'),
+    'read'
+  ),
+  tool(
+    'tracker_mark_read',
+    'Mark selected notifications in your own inbox as read.',
+    { ids: { type: 'array', items: integer, minItems: 1, maxItems: 100 } },
+    ['ids'],
+    ({ ids }, ctx) => ctx.api('/api/tracker/inbox/read', { method: 'POST', body: { ids } })
+  ),
+];

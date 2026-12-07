@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "dpages": {
+      "command": "node",
+      "args": ["./server.mjs"],
+      "cwd": "./"
+    }
+  }
+}

@@ -1,0 +1,253 @@
+// Team API only. The server checks the authenticated account on every request.
+import { randomBytes, randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
+import { defaultSplitMode, isArchiveGroup, settlementGroups } from './shared/finance-groups.js';
+import { paidAmounts, projectedBalance, totals } from './shared/finance.js';
+import { documentVersion, fallbackMime, maxDocumentSize, sealDocument, unsealDocument } from './shared/document-crypto.js';
+import { decryptRecord, encryptRecord, newRecordId } from './shared/vault-crypto.js';
+import { publishStatuses } from './shared/client-stage-model.js';
+
+export const tools = [];
+const str = {type:'string'}, bool = {type:'boolean'}, title = {...str,maxLength:150};
+const id = {...str,minLength:1}, revision = {type:'integer',minimum:1};
+const projectId = {type:['string','null'],description:'Project ID, or null for unassigned.'};
+const inputPath = {...id,description:'Existing file inside the configured dpages files directory.'};
+const outputPath = {...id,description:'New file inside the configured dpages files directory. Never overwrite.'};
+const choice = (...values) => ({...str,enum:values});
+const array = (items,maxItems) => ({type:'array',items,maxItems});
+const object = (properties,required=[]) => ({type:'object',properties,required,additionalProperties:false});
+const pick = (source,keys) => Object.fromEntries(keys.filter(k=>Object.hasOwn(source,k)).map(k=>[k,source[k]]));
+
+function tool(name,description,fields,required,run,mode='write') {
+  tools.push({name:'dpages_'+name,description,inputSchema:object(fields,required),run,
+    annotations:{readOnlyHint:mode==='read',destructiveHint:mode==='write',openWorldHint:true}});
+}
+function segment(value) {
+  if (!value || value==='.' || value==='..' || /[/%?#\\]/.test(value)) throw Error('Invalid record ID.');
+  return encodeURIComponent(value);
+}
+function current(rows,{id,revision}) {
+  const row = rows.find(r=>r.id===id);
+  if (!row) throw Error('Record not found.');
+  if (revision!==undefined && row.revision!==revision) throw Error('Revision changed. Read the latest record before editing.');
+  return row;
+}
+const post = (ctx,path,body) => ctx.api(path,{method:'POST',body});
+const put = (ctx,path,body) => ctx.api(path,{method:'PUT',body});
+const remove = (ctx,path,body) => ctx.api(path,{method:'DELETE',body});
+const workspace = ctx => ctx.api('/api/workspace');
+const get = async (ctx,kind,args) => current((await workspace(ctx))[kind],args);
+const filters = {id,query:str,offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}};
+function page(rows,{id,query='',projectId,group,offset=0,limit=25}) {
+  const matches = rows.filter(r=>(!id || r.id===id) && (!group || r.group===group) &&
+    (projectId===undefined || r.projectId===projectId || r.deployments?.some(d=>d.projectId===projectId)) &&
+    JSON.stringify(r).toLowerCase().includes(query.toLowerCase()));
+  return {total:matches.length,offset,items:matches.slice(offset,offset+limit)};
+}
+const group = choice(...settlementGroups.map(([key])=>key));
+function collection(name,kind,filter={projectId}) {
+  tool(name+'_list','Read '+kind+' with revisions. Filter by ID or search text. Default page size 25.',
+    {...filters,...filter},[],async (args,ctx)=>page((await workspace(ctx))[kind],args),'read');
+  tool(name+'_delete','Permanently delete one '+name+' by revision.',{id,revision},['id','revision'],
+    (args,ctx)=>remove(ctx,'/api/'+kind+'/'+segment(args.id),{revision:args.revision}));
+}
+function records(name,kind,fields,required,hint,defaults=()=>({})) {
+  collection(name,kind,name==='settlement'?{group}:undefined);
+  tool(name+'_create','Create a '+name+'. '+hint,fields,required,
+    (args,ctx)=>post(ctx,'/api/'+kind,{...defaults(args),...args}),'create');
+  tool(name+'_update','Patch one '+name+' at the listed revision. Supplied arrays replace the entire array. '+hint,
+    {id,revision,...fields},['id','revision'],async (args,ctx)=>{
+      const previous = await get(ctx,kind,args);
+      return put(ctx,'/api/'+kind+'/'+segment(args.id),{...pick(previous,Object.keys(fields)),...args});
+    });
+}
+records('note','notes',{title,projectId,body:str,type:choice('text','checklist'),pinned:bool,
+  color:choice('default','peach','yellow','mint','blue','lavender'),
+  items:array(object({text:str,checked:bool},['text','checked']),150)},[],
+  'Provide a title, body or checklist. Keep items in display order.');
+records('server','servers',{title,provider:str,description:str,addresses:array(str,64),
+  deployments:array(object({projectId:id,role:str,address:str},['projectId']),256)},['title'],
+  'Manage inventory and project links via deployments. No remote host changes.');
+records('finance','finances',{title,projectId,type:choice('income','expense'),amount:{type:'number'},currency:str,date:str},
+  ['title','type','amount','currency','date'],'Separate income/expense ledger. Use a positive amount, ISO currency and YYYY-MM-DD.');
+const amount = {type:['number','null'],description:'Rubles to 2 decimals. Null clears a manual value.'};
+records('settlement','settlements',{title,group,comment:str,splitMode:choice('half','dima','maxim','manual'),
+  balanceMode:choice('auto','manual'),received:amount,contract:amount,maxim:amount,dima:amount,
+  remaining:amount,planDima:amount,planMaxim:amount},['title','group'],
+  'Contract ledger. Set group to archive or restore. New rows default to the group split and auto balance. Moving preserves modes. Set manual modes for custom payouts or remaining.',
+  ({group})=>({splitMode:defaultSplitMode(group),balanceMode:'auto'}));
+
+function subtotal(rows) {
+  const cents = projectedBalance(rows);
+  const projected = cents && Object.fromEntries(Object.entries(cents).map(([k,v])=>[k,v===null?null:v/100]));
+  return {count:rows.length,...totals(rows),projected};
+}
+tool('finance_summary','Contract totals in RUB matching the Finance page, group splits, archive, projected balances and shared note.',{},[],async (_,ctx)=>{
+  const {settlements:rows,settlementNote:note,settlementNoteRevision:revision} = await workspace(ctx);
+  const active = subtotal(rows.filter(r=>!isArchiveGroup(r.group)));
+  return {currency:'RUB',received:totals(rows).received,contract:active.contract,remaining:active.remaining,
+    paidIncludingArchive:paidAmounts(rows),active,archive:subtotal(rows.filter(r=>isArchiveGroup(r.group))),
+    groups:settlementGroups.map(([group,label])=>({group,label,...subtotal(rows.filter(r=>r.group===group))})),note,revision};
+},'read');
+tool('settlement_note','Replace the shared finance note using the revision from finance_summary.',
+  {note:str,revision:{type:'integer',minimum:0}},['note','revision'],(args,ctx)=>put(ctx,'/api/settlement-note',args));
+
+collection('document','documents');
+async function readDocument(ctx,row,key) {
+  const bytes = await ctx.api('/api/documents/'+segment(row.id)+'/download',{binary:true});
+  if (row.encryption!==documentVersion) throw Error('Unsupported document encryption.');
+  return unsealDocument(key,row,bytes);
+}
+async function saveDocument(args,ctx) {
+  const previous = args.id ? await get(ctx,'documents',args) : null;
+  const info = {id:previous?.id ?? randomUUID(),title:args.title ?? previous?.title ?? basename(args.inputPath),
+    projectId:args.projectId===undefined ? previous?.projectId ?? null : args.projectId,
+    filename:args.filename ?? (args.inputPath ? basename(args.inputPath) : previous.filename),
+    mime:args.mime ?? (args.inputPath ? fallbackMime : previous.mime),revision:args.revision};
+  if (args.inputPath || ['filename','mime','projectId'].some(k=>info[k]!==previous[k])) {
+    const key = await ctx.vaultKey();
+    const plain = args.inputPath ? await ctx.upload(args.inputPath,maxDocumentSize) : await readDocument(ctx,previous,key);
+    try {
+      info.size = plain.length;
+      info.encryption = documentVersion;
+      info.envelopeBase64 = Buffer.from(await sealDocument(key,info,plain)).toString('base64');
+    } finally { plain.fill(0); }
+  }
+  return previous ? put(ctx,'/api/documents/'+segment(info.id),info) : post(ctx,'/api/documents',info);
+}
+const documentFields = {title,projectId,inputPath,filename:str,mime:str};
+tool('document_create','Encrypt and upload a local file (up to 8 MiB). Requires unlocked vault.',documentFields,['inputPath'],saveDocument,'create');
+tool('document_update','Rename, move or replace a document. Moving and changing file metadata re-encrypt locally.',
+  {id,revision,...documentFields},['id','revision'],saveDocument);
+tool('document_download','Decrypt one document to a private local file. Requires unlocked vault.',{id,outputPath},['id','outputPath'],async (args,ctx)=>{
+  const bytes = await readDocument(ctx,await get(ctx,'documents',args),await ctx.vaultKey());
+  try { return {path:await ctx.save(args.outputPath,bytes)}; } finally { bytes.fill(0); }
+},'create');
+
+// Keep credentials out of tool arguments and results. Only explicit file export
+// can reveal a single unlocked entry, and the transport restricts the destination.
+const limits = {title:150,projectId:150,login:500,url:2048,password:4096,passwordLabel:150,
+  secondPassword:4096,secondPasswordLabel:150,notes:8000};
+function fieldsOf(raw) {
+  const plain = {};
+  for (const [k,max] of Object.entries(limits)) {
+    const value = raw[k] ?? '';
+    if (typeof value!=='string' || value.length>max) throw Error('Invalid vault field or length.');
+    plain[k] = value;
+  }
+  plain.title = plain.title.trim();
+  if (!plain.title) throw Error('A vault entry needs a title.');
+  return plain;
+}
+function metadata({id,revision},plain) {
+  return {id,revision,title:plain.title,projectId:plain.projectId || null,hasLogin:!!plain.login,
+    hasPassword:!!plain.password,hasSecondPassword:!!plain.secondPassword,hasNotes:!!plain.notes,hasUrl:!!plain.url};
+}
+async function vaultEntry(ctx,args,key) {
+  const row = current((await ctx.api('/api/vault')).records,args);
+  return fieldsOf(await decryptRecord(key,row.id,row));
+}
+async function readPrivateFields(ctx,path) {
+  const bytes = await ctx.upload(path,160*1024);
+  try {
+    const data = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+    if (!data || typeof data!=='object' || Array.isArray(data) || Object.keys(data).some(k=>!Object.hasOwn(limits,k))) {
+      throw Error();
+    }
+    return data;
+  } catch {
+    // JSON.parse errors may include pieces of the input.
+    throw Error('Invalid private JSON. Use a single object containing only supported vault fields.');
+  } finally { bytes.fill(0); }
+}
+async function saveEntry(args,ctx) {
+  const key = await ctx.vaultKey();
+  const previous = args.id ? await vaultEntry(ctx,args,key) : {};
+  const fields = args.inputPath ? await readPrivateFields(ctx,args.inputPath) : {};
+  if (args.generatePassword && Object.hasOwn(fields,'password')) throw Error('Choose either a supplied or generated password.');
+  const plain = fieldsOf({...previous,...fields,...pick(args,['title','projectId'])});
+  if (args.generatePassword) plain.password = randomBytes(24).toString('base64url');
+  if (plain.projectId && plain.projectId!==previous.projectId) await get(ctx,'projects',{id:plain.projectId});
+  const id = args.id ?? newRecordId();
+  const sealed = await encryptRecord(key,id,plain);
+  const result = args.id
+    ? await put(ctx,'/api/vault/records/'+segment(id),{revision:args.revision,...sealed})
+    : await post(ctx,'/api/vault/records',{id,...sealed});
+  return metadata(result,plain);
+}
+tool('vault_list','List unlocked vault metadata by title, project or ID. No credential values returned.',
+  {...filters,projectId},[],async (args,ctx)=>{
+    const key = await ctx.vaultKey();
+    const rows = [];
+    for (const row of (await ctx.api('/api/vault')).records) {
+      if (args.id && row.id!==args.id) continue;
+      try { rows.push(metadata(row,fieldsOf(await decryptRecord(key,row.id,row)))); }
+      catch { rows.push({id:row.id,revision:row.revision,unreadable:true}); }
+    }
+    return page(rows,args);
+  },'read');
+const privateFields = {title,projectId,generatePassword:{...bool,description:'Generate a new 32-character primary password. Replaces the current value.'},
+  inputPath:{...inputPath,description:'Private UTF-8 JSON object. Allowed fields: '+Object.keys(limits).join(', ')+'. Never paste credentials into chat.'}};
+tool('vault_create','Create an encrypted entry. Supply title directly or inside private JSON. Requires local vault unlock.',
+  privateFields,[],saveEntry,'create');
+tool('vault_update','Patch an unlocked entry. Omitted fields survive. Explicit title/project override JSON. Empty strings clear fields.',
+  {id,revision,...privateFields},['id','revision'],saveEntry);
+tool('vault_delete','Permanently delete an unlocked vault entry.',{id,revision},['id','revision'],async (args,ctx)=>{
+  await ctx.vaultKey();
+  return remove(ctx,'/api/vault/records/'+segment(args.id),{revision:args.revision});
+});
+tool('vault_export','Sensitive. Only when explicitly requested, decrypt one entry into a new local plaintext file. Exports JSON or one raw field. Never read secrets back into chat.',
+  {id,revision,outputPath,field:choice(...Object.keys(limits))},['id','outputPath'],async (args,ctx)=>{
+    const plain = await vaultEntry(ctx,args,await ctx.vaultKey());
+    const bytes = Buffer.from(args.field ? plain[args.field] : JSON.stringify(plain,null,2));
+    try { return {path:await ctx.save(args.outputPath,bytes)}; } finally { bytes.fill(0); }
+  });
+
+const rooms = '/api/client-rooms';
+const room = ({roomId}) => rooms+'/'+segment(roomId);
+const stage = args => room(args)+'/stages/'+segment(args.stageId);
+const roomId = id, stageId = id;
+const requestId = {...str,pattern:'^[a-zA-Z0-9_-]{1,64}$',description:'Unique per operation. Reuse on retries to prevent duplicates.'};
+const date = {...str,description:'YYYY-MM-DD or empty string to clear.'};
+const status = choice(...publishStatuses);
+const stageFields = {title,text:str,url:{...str,description:'Public HTTPS link, or empty string.'},
+  doneText:str,nextText:str,needsText:str,startDate:date,dueDate:date,targetStatus:status,
+  images:array(object({id,caption:str},['id']),8)};
+const withLink = (ctx,row)=>({...row,clientUrl:new URL('/client#room='+segment(row.id),ctx.origin).href});
+tool('client_list','List customer rooms, their latest updates and mail readiness.',{},[],async (_,ctx)=>{
+  const data = await ctx.api(rooms);
+  return {...data,rooms:data.rooms.map(row=>withLink(ctx,row))};
+},'read');
+tool('client_get','Read room deadlines, reports, private drafts, revisions, comments, decisions and history. Never share drafts with customers.',
+  {roomId},['roomId'],async (args,ctx)=>withLink(ctx,await ctx.api(room(args))),'read');
+tool('client_create','Create a private customer room for one email address.',
+  {title,email:str,dueDate:date,requestId},['title','email'],async (args,ctx)=>withLink(ctx,await post(ctx,rooms,args)),'create');
+tool('client_deadline','Set or clear the customer project deadline. Supply its previous value.',
+  {roomId,dueDate:date,previousDueDate:date},['roomId','dueDate','previousDueDate'],
+  ({roomId,...body},ctx)=>put(ctx,room({roomId})+'/deadline',body));
+tool('client_revoke','Revoke customer access permanently and cancel queued room mail.',{roomId},['roomId'],
+  (args,ctx)=>post(ctx,room(args)+'/revoke',{}));
+tool('client_delete','Permanently delete a room, all reports, comments and screenshots. Confirm the exact title.',
+  {roomId,confirmedTitle:title},['roomId','confirmedTitle'],(args,ctx)=>remove(ctx,room(args),{confirmedTitle:args.confirmedTitle}));
+tool('client_image_upload','Upload a still WebP screenshot up to 1 MiB and 4096 px. Add its returned ID to draft images.',
+  {roomId,inputPath,id:{...id,description:'Optional lowercase UUID v4. Reuse on retry.'}},['roomId','inputPath'],async (args,ctx)=>
+    post(ctx,room(args)+'/images',{id:args.id ?? randomUUID(),data:(await ctx.upload(args.inputPath,1024*1024)).toString('base64')}),'create');
+tool('client_image_download','Save a customer screenshot as a local WebP file.',
+  {roomId,imageId:id,outputPath},['roomId','imageId','outputPath'],async (args,ctx)=>({
+    path:await ctx.save(args.outputPath,await ctx.api(room(args)+'/images/'+segment(args.imageId),{binary:true}))
+  }),'create');
+tool('client_stage_create','Save a private report draft. No publication or email.',
+  {roomId,...stageFields,requestId},['roomId','title'],(args,ctx)=>
+    post(ctx,room(args)+'/stages',pick(args,[...Object.keys(stageFields),'requestId'])),'create');
+tool('client_stage_update','Patch a private draft at the observed revision. Supplied images replace the ordered list. No publication or email.',
+  {roomId,stageId,revision,...stageFields},['roomId','stageId','revision'],async (args,ctx)=>{
+    const previous = current((await ctx.api(room(args))).stages,{id:args.stageId,revision:args.revision});
+    const keys = Object.keys(stageFields);
+    return put(ctx,stage(args),{...pick(previous.draft,keys),...pick(args,keys),revision:args.revision});
+  });
+tool('client_publish','Externally visible. Publish this exact draft and queue a customer email. Requires explicit authorization. includeImages attaches screenshots to email.',
+  {roomId,stageId,revision,status,includeImages:bool},['roomId','stageId','revision'],(args,ctx)=>
+    post(ctx,stage(args)+'/publish',pick(args,['revision','status','includeImages'])));
+tool('client_comment','Externally visible. Post to a published stage and queue a customer email. Requires explicit authorization.',
+  {roomId,stageId,text:str,requestId},['roomId','stageId','text'],(args,ctx)=>
+    post(ctx,stage(args)+'/comments',pick(args,['text','requestId'])));

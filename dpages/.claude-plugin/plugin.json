@@ -1,0 +1,16 @@
+{
+  "name": "dpages",
+  "version": "1.0.0",
+  "description": "Управление рабочим пространством dpages от имени участника команды.",
+  "author": {
+    "name": "dpages"
+  },
+  "homepage": "https://dpages.top",
+  "mcpServers": "./.mcp.claude.json",
+  "repository": "https://github.com/svllvsxprod/dpages-plugin",
+  "network": {
+    "hosts": [
+      "dpages.top"
+    ]
+  }
+}

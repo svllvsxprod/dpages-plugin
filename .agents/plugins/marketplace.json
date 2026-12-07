@@ -1,0 +1,10 @@
+{
+  "name": "dpages-team",
+  "interface": { "displayName": "Команда dpages" },
+  "plugins": [{
+    "name": "dpages",
+    "source": { "source": "local", "path": "./dpages" },
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+    "category": "Productivity"
+  }]
+}

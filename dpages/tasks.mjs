@@ -42,10 +42,15 @@ const attachments = {
     mime: string('Media type'),
   }),
 };
-const status = { type: 'string', enum: ['todo', 'doing', 'review', 'done'] };
+const status = { type: 'string', description: 'backlog = ideas without a commitment, todo = planned (default for new tasks).', enum: ['backlog', 'todo', 'doing', 'review', 'done'] };
 const priority = { type: 'string', enum: ['none', 'low', 'normal', 'high', 'urgent'] };
 const projectId = { type: ['string', 'null'], description: 'Project ID, or null for no project.' };
+const parentId = { ...id, type: ['string', 'null'], description: 'Direct parent task ID in the same project. Use null for a root task. Creation inherits the parent project when omitted.' };
+const links = description => ({ type: 'array', items: id, uniqueItems: true, description });
 const taskFields = {
+  parentId,
+  dependsOn: links('Replace outgoing prerequisite IDs. Cross-project allowed. Dependencies are advisory. Omit to preserve.'),
+  relatedIds: links('Replace outgoing related task IDs. Cross-project allowed. For incoming links edit the originating task.'),
   title,
   projectId,
   status,
@@ -229,29 +234,50 @@ export const tools = [
 
   tool(
     'tasks_list',
-    'Search task summaries and discover team usernames. Use task_get for the full discussion and checklist.',
+    'Search task summaries and discover team usernames. Includes direct child IDs and progress, unfinished prerequisites (blockedByIds), dependentIds and incomingRelatedIds across the full workspace. Includes backlog unless filtered. For overdue work combine openOnly and dueBefore. Use task_get for the full discussion and checklist.',
     {
       query,
+      parentId,
+      blockedOnly: { type: 'boolean', description: 'Only tasks with unfinished prerequisites. Combine with openOnly for active work.' },
       projectId,
       status,
       priority,
       ...page,
       assignee: string('Team username, or empty string for unassigned.'),
       dueBefore: string('Only deadlines strictly before YYYY-MM-DD.'),
-      openOnly: { type: 'boolean', description: 'Exclude done tasks.' },
+      openOnly: { type: 'boolean', description: 'Exclude done tasks and unplanned backlog items.' },
     },
     [],
     async (a, ctx) => {
       const search = a.query?.trim();
       const number = search?.match(/^[№#]?\s*(\d+)$/)?.[1];
-      const rows = (await ctx.api('/api/tasks')).tasks
+      const tasks = (await ctx.api('/api/tasks')).tasks;
+      const graph = new Map(tasks.map(t => [t.id, {
+        childIds: [], completedChildren: 0, blockedByIds: [], dependentIds: [], incomingRelatedIds: [],
+      }]));
+      const done = new Set(tasks.filter(t => t.status === 'done').map(t => t.id));
+      for (const t of tasks) {
+        const parent = graph.get(t.parentId);
+        if (parent) {
+          parent.childIds.push(t.id);
+          if (done.has(t.id)) parent.completedChildren++;
+        }
+        for (const prerequisite of t.dependsOn ?? []) {
+          graph.get(prerequisite)?.dependentIds.push(t.id);
+          if (!done.has(prerequisite)) graph.get(t.id).blockedByIds.push(prerequisite);
+        }
+        for (const related of t.relatedIds ?? []) graph.get(related)?.incomingRelatedIds.push(t.id);
+      }
+      const rows = tasks
         .filter(t => {
           const people = t.assignees ?? (t.assignee ? [t.assignee] : []);
           return (
+            (a.parentId === undefined || (t.parentId ?? null) === a.parentId) &&
+            (!a.blockedOnly || graph.get(t.id).blockedByIds.length > 0) &&
             (a.projectId === undefined || t.projectId === a.projectId) &&
             (!a.status || t.status === a.status) &&
             (!a.priority || t.priority === a.priority) &&
-            (!a.openOnly || t.status !== 'done') &&
+            (!a.openOnly || (t.status !== 'done' && t.status !== 'backlog')) &&
             (!a.dueBefore || (t.dueDate && t.dueDate < a.dueBefore)) &&
             (a.assignee === undefined || (a.assignee ? people.includes(a.assignee) : !people.length)) &&
             (String(t.number) === number || matches(search, t.title, t.description, ...t.checklist.map(i => i.text)))
@@ -266,6 +292,7 @@ export const tools = [
       const result = paginate('tasks', rows, a);
       result.tasks = result.tasks.map(({ description, checklist, attachments, ...task }) => ({
         ...task,
+        ...graph.get(task.id),
         descriptionPreview: description.slice(0, 240),
         steps: checklist.length,
         completedSteps: checklist.filter(i => i.done).length,

@@ -10,7 +10,7 @@
 <script>
 'use strict';
 const $=s=>document.querySelector(s), main=$('main'), pending=new Map();
-const stages={todo:['В планах','#9a99aa'],doing:['В работе','#9873dd'],review:['Проверка','#d59946'],done:['Готово','#43ae85']};
+const stages={backlog:['Бэклог','#9284ad'],todo:['В планах','#9a99aa'],doing:['В работе','#9873dd'],review:['Проверка','#d59946'],done:['Готово','#43ae85']};
 let seq=0,board,filter='',query='',detail,busy=false;
 function applyTheme(ctx){if(['dark','light'].includes(ctx?.theme))document.documentElement.style.colorScheme=ctx.theme}
 function post(msg){parent.postMessage({jsonrpc:'2.0',...msg},'*')}
@@ -68,7 +68,7 @@ addEventListener('message',e=>{
   if(m.method==='ui/notifications/host-context-changed')applyTheme(m.params);
   if(m.method==='ui/resource-teardown')post({id:m.id,result:{}});
 });
-rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.2.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.3.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
   applyTheme(result.hostContext);
   post({method:'ui/notifications/initialized',params:{}});
   new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);

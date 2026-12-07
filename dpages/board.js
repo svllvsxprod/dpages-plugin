@@ -1,4 +1,6 @@
 const paths={
+  branch:'M5 3v12a3 3 0 0 0 3 3h11M5 8h14m-3-3 3 3-3 3m0 4 3 3-3 3',
+  wait:'M12 3a9 9 0 1 1-9 9 9 9 0 0 1 9-9ZM9 9v6m6-6v6',
   plus:'M12 5v14M5 12h14',back:'m11 5-7 7 7 7M4 12h16',check:'m5 12 4 4L19 6',
   calendar:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM8 3v4m8-4v4M3 10h18',
   send:'m3 3 18 9-18 9 3-9-3-9ZM6 12h15',arrow:'m9 6 6 6-6 6',chevron:'m6 9 6 6 6-6',
@@ -24,12 +26,16 @@ function avatar(name){
   a.title=name;a.setAttribute('aria-label',name);
   a.dataset.tone=String(Math.max(0,board.users.indexOf(name))%4);return a;
 }
-let mine=false,layout='board';
+let scope='main',layout='board';
+function followStage(status){
+  if(status==='backlog')scope='backlog';
+  else if(scope==='backlog')scope='main';
+}
 const collapsed=new Map();
 function control(label,glyph,action,cls=''){
   const b=btn('',action,cls);b.title=label;b.setAttribute('aria-label',label);b.append(icon(glyph));return b;
 }
-function taskCard(t,project){
+function taskCard(t,project,index,children){
   const card=btn('',()=>read(t.id),'card');
   const top=group('div','card-top',el('span','#'+t.number,'number'),el('span',project,'project-name'));
   if(['high','urgent'].includes(t.priority)){
@@ -37,9 +43,21 @@ function taskCard(t,project){
   }
   card.append(top,el('span',t.title,'task-title'));
   const meta=el('div',null,'card-meta');
+  const parent=index.get(t.parentId),subs=children.get(t.id)||[];
+  const pending=(t.dependsOn||[]).map(id=>index.get(id)).filter(p=>p&&p.status!=='done');
+  function badge(glyph,label,hint){
+    const node=group('span','',icon(glyph),label);
+    node.title=hint;node.setAttribute('aria-label',hint);meta.append(node);
+  }
+  if(parent)badge('branch','№'+parent.number,'Родительская задача №'+parent.number+' · '+parent.title);
+  if(subs.length){
+    const progress=subs.filter(c=>c.status==='done').length+'/'+subs.length;
+    badge('branch','Подзадачи '+progress,'Выполнено подзадач '+progress);
+  }
+  if(pending.length)badge('wait','Ожидает '+pending.length,'Ожидает выполнения '+pending.map(p=>'№'+p.number+' '+p.title).join(', '));
   if(t.dueDate){
     const due=new Date(t.dueDate+'T00:00:00'),now=new Date();now.setHours(0,0,0,0);
-    const late=due<now&&t.status!=='done';
+    const late=due<now&&t.status!=='done'&&t.status!=='backlog';
     const label=due.getTime()===now.getTime()?'Сегодня':due.toLocaleDateString('ru',{day:'numeric',month:'short',...(due.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});
     const when=group('span',late?'late':'',icon('calendar'),label);when.title=(late?'Просрочено · ':'Срок · ')+t.dueDate;meta.append(when);
   }
@@ -54,7 +72,13 @@ function taskCard(t,project){
 function show(data){
   board=data;detail=null;
   $('#user').replaceChildren(avatar(data.user),el('span',data.user));
-  const names=new Map(projects());
+  const names=new Map(projects()),index=new Map(),children=new Map();
+  for(const t of data.tasks){
+    index.set(t.id,t);
+    if(!t.parentId)continue;
+    if(!children.has(t.parentId))children.set(t.parentId,[]);
+    children.get(t.parentId).push(t);
+  }
   if(!names.has(filter))filter='';
   const add=control('Новая задача','plus',create,'primary new-task');add.append(el('span','Новая задача'));
   const title=el('h1','Задачи'),count=el('span',null,'count');
@@ -63,22 +87,39 @@ function show(data){
   const search=el('input');search.type='search';search.placeholder='Найти задачу';search.setAttribute('aria-label',search.placeholder);search.value=query;
   const filters=group('div','filters',group('div','project-filter',project),group('label','search',icon('search'),search));
   const grid=el('div',null,'board'),tabs=el('div',null,'scope'),views=el('div',null,'views');
-  for(const [label,value] of [['Все задачи',false],['Мои',true]])tabs.append(btn(label,()=>{mine=value;render()}));
+  const backlogCount=el('span',null,'count');
+  const explanation=el('p','Здесь хранятся идеи и задачи без обязательств по срокам. Чтобы запланировать задачу, откройте её и выберите этап «В планах».','backlog-hint');
+  for(const [label,value] of [['Основные','main'],['Мои','mine'],['Бэклог','backlog']]){
+    const tab=btn(label,()=>{scope=value;render()});
+    tab.dataset.scope=value;
+    if(value==='backlog')tab.append(backlogCount);
+    tabs.append(tab);
+  }
   for(const [label,key] of [['Доска','board'],['Список','list']])views.append(control(label,key,()=>{layout=key;render()}));
   function render(){
-    [...tabs.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(Boolean(i)===mine)));
+    const backlog=scope==='backlog',mine=scope==='mine';
+    explanation.hidden=!backlog;
+    views.hidden=backlog;
+    for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));
     [...views.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(layout===(i?'list':'board'))));
     const needle=query.trim().toLowerCase();
-    const visible=board.tasks.filter(t=>(!mine||t.assignees.includes(board.user))&&(!filter||t.projectId===filter)&&[t.title,'#'+t.number,names.get(t.projectId),...t.assignees].join(' ').toLowerCase().includes(needle));
-    count.textContent=String(visible.length);grid.className='board '+(layout==='list'?'as-list':'');grid.replaceChildren();
+    const matching=board.tasks.filter(t=>(!filter||t.projectId===filter)&&[t.title,'#'+t.number,names.get(t.projectId),...t.assignees].join(' ').toLowerCase().includes(needle));
+    backlogCount.textContent=String(matching.filter(t=>t.status==='backlog').length);
+    const visible=matching.filter(t=>(t.status==='backlog')===backlog&&(!mine||t.assignees.includes(board.user)));
+    count.textContent=String(visible.length);grid.className='board '+(backlog||layout==='list'?'as-list':'');grid.replaceChildren();
     if(!visible.length){
       const restricted=mine||filter||needle;
       const empty=group('div','no-results',icon('board'),el('b',restricted?'По этим условиям задач нет':'Пока нет задач'));
-      if(restricted)empty.append(btn('Сбросить фильтры',()=>{mine=false;query=filter='';show(board)}));
-      else empty.append(el('span','Создайте первую задачу и назначьте исполнителей.'));
+      if(restricted)empty.append(btn('Сбросить фильтры',()=>{if(mine)scope='main';query=filter='';show(board)}));
+      else empty.append(el('span',backlog?'Нажмите «Новая задача», чтобы сохранить идею.':'Создайте первую задачу и назначьте исполнителей.'));
       grid.append(empty);return;
     }
+    if(backlog){
+      grid.append(...visible.map(t=>taskCard(t,names.get(t.projectId)||'Без проекта',index,children)));
+      return;
+    }
     for(const [key,[label,color]] of Object.entries(stages)){
+      if(key==='backlog')continue;
       const tasks=visible.filter(t=>t.status===key);
       const col=el('section',null,'lane');col.style.setProperty('--dot',color);
       const body=el('div',null,'stack');body.id='lane-'+key;
@@ -87,12 +128,12 @@ function show(data){
       toggle.append(el('span',null,'dot'),el('b',label),el('span',String(tasks.length),'count'),icon('chevron'));
       function fold(){body.hidden=collapsed.get(key)??false;toggle.setAttribute('aria-expanded',String(!body.hidden))}
       fold();col.append(toggle,body);
-      for(const t of tasks)body.append(taskCard(t,names.get(t.projectId)||'Без проекта'));
+      for(const t of tasks)body.append(taskCard(t,names.get(t.projectId)||'Без проекта',index,children));
       if(!tasks.length){col.classList.add('empty-lane');body.append(el('div','Нет задач','empty-stage'));toggle.disabled=true;toggle.removeAttribute('aria-expanded')}
       grid.append(col);
     }
   }
   project.onchange=()=>{filter=project.value;render()};search.oninput=()=>{query=search.value;render()};
-  main.replaceChildren(heading,group('div','switches',tabs,views),filters,grid);render();
+  main.replaceChildren(heading,group('div','switches',tabs,views),filters,explanation,grid);render();
 }
 async function reload(){show(await call('workspace'))}

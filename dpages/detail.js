@@ -279,7 +279,147 @@ const { create, read, leaveTask } = (() => {
       dirty: () => !!draft.value.trim(),
     };
   }
+  // Relationship edits save immediately. Keep the editor, checklist and comment
+  // mounted, including when a mutation advances the current task's revision.
+  function remember(t) {
+    let entry = board.tasks.find((item) => item.id === t.id);
+    if (!entry) {
+      entry = {};
+      board.tasks.push(entry);
+    }
+    for (const key of ['id', 'number', 'title', 'projectId', 'status', 'revision', 'parentId', 'dependsOn', 'relatedIds'])
+      entry[key] = t[key];
+  }
+  function relations(current, warning) {
+    const node = el('div', null, 'dt-relations');
+    const parent = el('div', null, 'dt-parent');
+    const draft = input('Название подзадачи', '', 150);
+    let requestId = crypto.randomUUID();
+    const label = (t) => '№' + t.number + ' ' + t.title;
+    const open = (t, prefix = '') =>
+      btn(prefix + label(t), () => leaveTask(() => read(t.id)), 'dt-jump');
+    const ids = (t, key) => t[key] || [];
+    const remove = (name, fn) => control(name, 'close', fn, 'dt-icon');
+    function item(t, unlink) {
+      return group('div', 'dt-relation', open(t), el('span', stages[t.status]?.[0] || t.status, 'dt-count'), unlink);
+    }
+    async function change(t, patch) {
+      const saved = await locked(main.querySelector('.dt-page'), () =>
+        call('task_update', { id: t.id, revision: t.revision, ...patch }),
+      );
+      remember(saved);
+      if (saved.id === current().id) Object.assign(current(), saved);
+      paint();
+    }
+    const add = action('Создать подзадачу', 'plus', async () => {
+      const title = draft.value.trim();
+      if (!title) throw Error('Введите название подзадачи.');
+      const t = current();
+      const saved = await locked(node, () =>
+        call('task_create', {
+          title, requestId, parentId: t.id, projectId: t.projectId || null,
+          status: t.status === 'backlog' ? 'backlog' : 'todo',
+        }),
+      );
+      remember(saved);
+      requestId = crypto.randomUUID();
+      draft.value = '';
+      paint();
+      focusField(draft);
+    });
+    draft.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        add.click();
+      }
+    };
+    function picker(name, submit, options, apply) {
+      const menu = select(name, [['', 'Выберите задачу'], ...options.map((t) => [t.id, label(t)])], '');
+      const button = btn(submit, () => apply(options.find((t) => t.id === menu.value)));
+      menu.disabled = !options.length;
+      button.disabled = true;
+      menu.onchange = () => { button.disabled = !menu.value; };
+      return group('div', 'dt-choose', field(name, menu), button);
+    }
+    function paint() {
+      const t = current(), all = board.tasks;
+      const byId = new Map(all.map((x) => [x.id, x]));
+      const ancestors = new Set();
+      for (let x = t; x && !ancestors.has(x.id); x = byId.get(x.parentId)) ancestors.add(x.id);
+      const up = byId.get(t.parentId);
+      parent.hidden = !up;
+      parent.replaceChildren();
+      if (up) parent.append(open(up, 'Родительская задача · '),
+        remove('Отвязать от родительской задачи', () => change(t, { parentId: null })));
+      const children = all.filter((x) => x.parentId === t.id);
+      const done = children.filter((x) => x.status === 'done').length;
+      const progress = el('progress');
+      progress.setAttribute('aria-label', 'Выполнение подзадач');
+      progress.max = children.length || 1;
+      progress.value = done;
+      progress.hidden = !children.length;
+      const candidates = all.filter((x) =>
+        !x.parentId && !ancestors.has(x.id) && (x.projectId || null) === (t.projectId || null));
+      const childBox = group('section', 'dt-block dt-children',
+        group('div', 'dt-heading', el('h3', 'Подзадачи'), el('span', done + ' из ' + children.length, 'dt-count')),
+        progress,
+        ...children.map((x) => item(x, remove('Отвязать №' + x.number, () => change(x, { parentId: null })))),
+        group('div', 'dt-choose', field('Новая подзадача', draft), add),
+      );
+      if (candidates.length) childBox.append(picker('Связать с задачей', 'Привязать', candidates,
+        (x) => change(x, { parentId: t.id })));
+
+      const depends = ids(t, 'dependsOn'), related = ids(t, 'relatedIds');
+      const blockers = all.filter((x) => depends.includes(x.id));
+      const blocked = all.filter((x) => ids(x, 'dependsOn').includes(t.id));
+      const peers = all.filter((x) => related.includes(x.id) || ids(x, 'relatedIds').includes(t.id));
+      const unfinished = blockers.filter((x) => x.status !== 'done');
+      warning.hidden = !unfinished.length;
+      warning.textContent = unfinished.length
+        ? 'Остались незавершённые зависимости (' + unfinished.length + '). Этап всё равно можно изменить.'
+        : '';
+      function edge(x, owner, key) {
+        const target = owner.id === t.id ? x.id : t.id;
+        const name = key === 'dependsOn' ? 'Убрать зависимость №' : 'Убрать связь №';
+        return item(x, remove(name + x.number, () =>
+          change(owner, { [key]: ids(owner, key).filter((id) => id !== target) })));
+      }
+      // Exclude transitive cycles in both directions, even across projects.
+      const reverse = new Map();
+      for (const x of all) for (const id of ids(x, 'dependsOn')) {
+        if (!reverse.has(id)) reverse.set(id, []);
+        reverse.get(id).push(x.id);
+      }
+      function reachable(next) {
+        const seen = new Set([t.id]);
+        for (const id of seen) for (const neighbor of next(id)) seen.add(neighbor);
+        return seen;
+      }
+      const upstream = reachable((id) => byId.has(id) ? ids(byId.get(id), 'dependsOn') : []);
+      const downstream = reachable((id) => reverse.get(id) || []);
+      const links = group('section', 'dt-block dt-links', el('h3', 'Связи задач'),
+        picker('Зависит от', 'Добавить зависимость',
+          all.filter((x) => !downstream.has(x.id) && !depends.includes(x.id)),
+          (x) => change(t, { dependsOn: [...depends, x.id] })),
+        ...blockers.map((x) => edge(x, t, 'dependsOn')),
+        picker('От этой задачи зависят', 'Добавить зависимую задачу',
+          all.filter((x) => !upstream.has(x.id) && !blocked.includes(x)),
+          (x) => change(x, { dependsOn: [...ids(x, 'dependsOn'), t.id] })),
+        ...blocked.map((x) => edge(x, x, 'dependsOn')),
+        picker('Связанные задачи', 'Связать', all.filter((x) => x.id !== t.id && !peers.includes(x)),
+          (x) => change(t, { relatedIds: [...related, x.id] })),
+        ...peers.map((x) => edge(x, related.includes(x.id) ? t : x, 'relatedIds')),
+      );
+      node.replaceChildren(childBox, links);
+    }
+    paint();
+    return { node, parent, paint, dirty: () => !!draft.value.trim() };
+  }
   function render(task, activity = []) {
+    if (task) remember(task);
+    const dependencyWarning = el('p', '', 'dt-dependency-warning');
+    dependencyWarning.hidden = true;
+    const links = task ? relations(() => task, dependencyWarning) : null;
     detail = task?.id || null;
     const requestId = crypto.randomUUID();
     const title = input('Название задачи', task?.title, 150);
@@ -292,7 +432,7 @@ const { create, read, leaveTask } = (() => {
     const status = select(
       'Этап',
       Object.entries(stages).map(([id, v]) => [id, v[0]]),
-      task?.status || 'todo',
+      task?.status || (scope === 'backlog' ? 'backlog' : 'todo'),
     );
     const priority = select('Приоритет', priorities, task?.priority || 'normal');
     const date = el('input');
@@ -338,7 +478,7 @@ const { create, read, leaveTask } = (() => {
       };
     }
     let baseline = values();
-    dirty = () => JSON.stringify(values()) !== JSON.stringify(baseline) || !!thread?.dirty();
+    dirty = () => JSON.stringify(values()) !== JSON.stringify(baseline) || !!thread?.dirty() || !!links?.dirty();
     const note = el('span', null, 'dt-feedback');
     note.setAttribute('role', 'status');
     const save = action(
@@ -353,6 +493,7 @@ const { create, read, leaveTask } = (() => {
           throw Error('Заполните или уберите пустые пункты чек-листа.');
         if (!task) {
           const created = await locked(grid, () => call('task_create', { ...fields, requestId }));
+          followStage(created.status);
           render(created);
           return;
         }
@@ -363,6 +504,9 @@ const { create, read, leaveTask } = (() => {
           task = await locked(grid, () =>
             call('task_update', { id: task.id, revision: task.revision, ...patch }),
           );
+          followStage(task.status);
+          remember(task);
+          links.paint();
           checks.sync(task.checklist);
           title.value = task.title;
           desc.value = task.description || '';
@@ -389,7 +533,7 @@ const { create, read, leaveTask } = (() => {
       'div',
       'dt-block dt-settings',
       field('Проект', project),
-      field('Этап', status),
+      group('div', 'dt-field', field('Этап', status), dependencyWarning),
       field('Приоритет', priority),
       field('Срок', date),
       field('Исполнители', members),
@@ -412,6 +556,10 @@ const { create, read, leaveTask } = (() => {
       note.textContent = '';
     });
     const page = group('div', 'dt-page', warning, top, grid);
+    if (links) {
+      top.after(links.parent);
+      page.append(links.node);
+    }
     if (thread) page.append(thread.node);
     main.replaceChildren(page);
     if(!task)focusField(title);
@@ -420,7 +568,8 @@ const { create, read, leaveTask } = (() => {
   return {
     create: () => render(null),
     read: async (id) => {
-      const { task, activity } = await call('task_get', { id });
+      const [{ task, activity }, snapshot] = await Promise.all([call('task_get', { id }), call('workspace')]);
+      board = snapshot;
       render(task, activity);
     },
     leaveTask,

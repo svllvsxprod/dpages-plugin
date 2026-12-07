@@ -244,11 +244,11 @@ const stageFields = {title,text:str,url:{...str,description:'Public HTTPS link, 
   doneText:str,nextText:str,needsText:str,startDate:date,dueDate:date,targetStatus:status,
   images:array(object({id,caption:str},['id']),8)};
 const withLink = (ctx,row)=>({...row,clientUrl:new URL('/client#room='+segment(row.id),ctx.origin).href});
-tool('client_list','List customer rooms, their latest updates and mail readiness.',{},[],async (_,ctx)=>{
+tool('client_list','List customer rooms, their open and overdue support counts, latest updates and mail readiness.',{},[],async (_,ctx)=>{
   const data = await ctx.api(rooms);
   return {...data,rooms:data.rooms.map(row=>withLink(ctx,row))};
 },'read');
-tool('client_get','Read room deadlines, reports, private drafts, revisions, comments, decisions and history. Never share drafts with customers.',
+tool('client_get','Read room deadlines, support tickets, private SLA settings, reports, private drafts, revisions, comments, decisions and history. Never share drafts with customers.',
   {roomId},['roomId'],async (args,ctx)=>withLink(ctx,await ctx.api(room(args))),'read');
 tool('client_create','Create a private customer room for one email address.',
   {title,email:str,dueDate:date,requestId},['title','email'],async (args,ctx)=>withLink(ctx,await post(ctx,rooms,args)),'create');
@@ -257,7 +257,7 @@ tool('client_deadline','Set or clear the customer project deadline. Supply its p
   ({roomId,...body},ctx)=>put(ctx,room({roomId})+'/deadline',body));
 tool('client_revoke','Revoke customer access permanently and cancel queued room mail.',{roomId},['roomId'],
   (args,ctx)=>post(ctx,room(args)+'/revoke',{}));
-tool('client_delete','Permanently delete a room, all reports, comments and screenshots. Confirm the exact title.',
+tool('client_delete','Permanently delete a room, all reports, support tickets, comments and screenshots. Confirm the exact title.',
   {roomId,confirmedTitle:title},['roomId','confirmedTitle'],(args,ctx)=>remove(ctx,room(args),{confirmedTitle:args.confirmedTitle}));
 tool('client_image_upload','Upload a still WebP screenshot up to 1 MiB and 4096 px. Add its returned ID to draft images.',
   {roomId,inputPath,id:{...id,description:'Optional lowercase UUID v4. Reuse on retry.'}},['roomId','inputPath'],async (args,ctx)=>
@@ -281,3 +281,59 @@ tool('client_publish','Externally visible. Publish this exact draft and queue a 
 tool('client_comment','Externally visible. Post to a published stage and queue a customer email. Requires explicit authorization.',
   {roomId,stageId,text:str,requestId},['roomId','stageId','text'],(args,ctx)=>
     post(ctx,stage(args)+'/comments',pick(args,['text','requestId'])));
+
+// Keep the customer conversation separate from private reports and other tickets.
+const ticket = args => room(args)+'/tickets/'+segment(args.ticketId);
+const ticketStatus = choice('open','doing','waiting','resolved','closed');
+const ticketPriority = choice('low','normal','high','urgent');
+const assignee = {...str,description:'Team username. Empty string unassigns.'};
+const ticketText = {...str,maxLength:6000};
+const ticketImages = {type:'array',maxItems:4,items:inputPath,
+  description:'Local paths to WebP screenshots, up to 1 MiB each. Visible to the customer.'};
+const hours = {type:['integer','null'],minimum:1,maximum:8760,description:'Whole hours, or null to disable this target.'};
+function ticketResult(data,ticketId=data.savedTicketId) {
+  return {roomId:data.id,ticket:current(data.tickets,{id:ticketId})};
+}
+async function ticketMessage(ctx,{roomId,ticketId,imagePaths=[],...fields}) {
+  const images = await Promise.all(imagePaths.map(async path=>({
+    data:(await ctx.upload(path,1024*1024)).toString('base64')
+  })));
+  return {...fields,images};
+}
+tool('client_ticket_list','Search one customer room’s support conversations. Returns private SLA settings, ticket summaries, revisions and reply counts. Query searches title, message and replies. Use client_ticket_get for the thread.',
+  {roomId,query:str,offset:filters.offset,limit:filters.limit,status:ticketStatus,priority:ticketPriority,assignee,
+    openOnly:{...bool,description:'Only open, doing and waiting tickets.'},
+    overdueOnly:{...bool,description:'Only currently overdue open, doing or waiting tickets, matching the room counter.'},
+    breachedOnly:{...bool,description:'Include only tickets that missed a first response or resolution target, including historical breaches.'}},
+  ['roomId'],async (args,ctx)=>{
+    const data = await ctx.api(room(args));
+    const needle = args.query?.trim().toLowerCase();
+    const rows = data.tickets.filter(t=>
+      (!args.status || t.status===args.status) && (!args.priority || t.priority===args.priority) &&
+      (args.assignee===undefined || t.assignee===args.assignee) &&
+      (!(args.openOnly || args.overdueOnly) || ['open','doing','waiting'].includes(t.status)) &&
+      (!args.overdueOnly || (t.sla.responseBreached && !t.sla.firstResponseAt) || t.sla.resolutionBreached) &&
+      (!args.breachedOnly || t.sla.responseBreached || t.sla.resolutionBreached) &&
+      (!needle || ['#'+t.number,'№'+t.number,t.title,t.text,...t.replies.map(r=>r.text)].some(s=>s.toLowerCase().includes(needle)))
+    ).map(({text,replies,...t})=>({...t,preview:text.slice(0,240),replyCount:replies.length}));
+    return {roomId:data.id,sla:data.sla,...page(rows,{offset:args.offset,limit:args.limit})};
+  },'read');
+tool('client_ticket_get','Read a support conversation with replies, screenshot IDs, revision and internal SLA timings.',
+  {roomId,ticketId:id},['roomId','ticketId'],async (args,ctx)=>ticketResult(await ctx.api(room(args)),args.ticketId),'read');
+tool('client_ticket_create','Externally visible. Open a support ticket as the team and queue customer email. Requires explicit authorization.',
+  {roomId,title,text:ticketText,priority:ticketPriority,assignee,imagePaths:ticketImages,requestId},
+  ['roomId','title','text'],async (args,ctx)=>ticketResult(await post(ctx,room(args)+'/tickets',await ticketMessage(ctx,args))));
+tool('client_ticket_reply','Externally visible. Reply as the team and queue customer email. Supply text or screenshots. Requires explicit authorization.',
+  {roomId,ticketId:id,text:ticketText,imagePaths:ticketImages,requestId},['roomId','ticketId'],
+  async (args,ctx)=>ticketResult(await post(ctx,ticket(args)+'/replies',await ticketMessage(ctx,args))));
+tool('client_ticket_update','Change a support ticket at its observed revision. The customer sees status, assignee and priority. Status changes queue email and require explicit authorization.',
+  {roomId,ticketId:id,revision,status:ticketStatus,priority:ticketPriority,assignee},['roomId','ticketId','revision'],
+  async (args,ctx)=>ticketResult(await put(ctx,ticket(args),pick(args,['revision','status','priority','assignee']))));
+tool('client_ticket_image_download','Save one support screenshot from a ticket or reply to a new local WebP file.',
+  {roomId,imageId:id,outputPath},['roomId','imageId','outputPath'],async (args,ctx)=>({
+    path:await ctx.save(args.outputPath,await ctx.api(room(args)+'/ticket-images/'+segment(args.imageId),{binary:true}))
+  }),'create');
+tool('client_sla_update','Set private response and resolution targets for new support tickets in this room. Read the SLA revision with client_ticket_list. Existing deadlines stay unchanged.',
+  {roomId,revision:{type:'integer',minimum:0},responseHours:hours,resolutionHours:hours},
+  ['roomId','revision','responseHours','resolutionHours'],async ({roomId,...body},ctx)=>
+    (await put(ctx,room({roomId})+'/sla',body)).sla);

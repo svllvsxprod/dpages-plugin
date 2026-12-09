@@ -19,7 +19,10 @@ const destination = string(
   'New output file in the configured dpages files directory. Existing files are never overwritten.',
   { minLength: 1 }
 );
+const watchers = {type:'array', uniqueItems:true, items:string('Team username'), description:'Replace all explicit watchers. Omit to preserve, [] clears.'};
+const tags = {type:'array', maxItems:32, items:string('Task tag', {minLength:1,maxLength:40}), description:'Replace all task tags. New names become reusable suggestions. Omit to preserve.'};
 const projectFields = {
+  watchers,
   title,
   category: string('Category', { maxLength: 60 }),
   description: string('Project summary', { maxLength: 2000 }),
@@ -48,6 +51,7 @@ const projectId = { type: ['string', 'null'], description: 'Project ID, or null 
 const parentId = { ...id, type: ['string', 'null'], description: 'Direct parent task ID in the same project. Listing a specific parent returns children oldest first. Use null for a root task. Creation inherits the parent project when omitted.' };
 const links = description => ({ type: 'array', items: id, uniqueItems: true, description });
 const taskFields = {
+  watchers, tags,
   parentId,
   dependsOn: links('Replace outgoing prerequisite IDs. Cross-project allowed. Dependencies are advisory. Omit to preserve.'),
   relatedIds: links('Replace outgoing related task IDs. Cross-project allowed. For incoming links edit the originating task.'),
@@ -107,12 +111,6 @@ async function project(ctx, id) {
 async function projectBody(ctx, { id, previewPath, clearPreview, ...changes }) {
   if (clearPreview && previewPath) throw new Error('Choose either previewPath or clearPreview.');
   const body = {};
-  // The HTTP endpoint replaces all project fields. Carry forward omitted fields
-  // while retaining the caller's revision so a concurrent edit still conflicts.
-  if (id) {
-    const current = await project(ctx, id);
-    for (const key of ['title', 'category', 'description', 'url']) body[key] = current[key];
-  }
   if (clearPreview) body.previewBase64 = null;
   if (previewPath) body.previewBase64 = (await ctx.upload(previewPath, 8 * 1024 * 1024)).toString('base64');
   return { ...body, ...changes };
@@ -186,13 +184,15 @@ export const tools = [
   tool(
     'projects_list',
     'Find projects and their IDs, links, cover metadata and revisions.',
-    { query, category: projectFields.category, ...page },
+    { query, category: projectFields.category, favorite:{type:'boolean'}, watcher:string('Explicit watcher username'), ...page },
     [],
     async (a, ctx) =>
       paginate(
         'projects',
         (await ctx.api('/api/workspace')).projects.filter(
           p =>
+            (a.favorite === undefined || Boolean(p.favorite) === a.favorite) &&
+            (!a.watcher || p.watchers?.includes(a.watcher)) &&
             (a.category === undefined || p.category === a.category) &&
             matches(a.query, p.title, p.description, p.category, p.url)
         ),
@@ -200,6 +200,9 @@ export const tools = [
       ),
     'read'
   ),
+  tool('project_favorite','Set the signed-in user’s personal project favorite. Does not change anyone else’s favorites.',
+    {id,favorite:{type:'boolean'}},['id','favorite'],
+    ({id,favorite},ctx)=>ctx.api('/api/projects/'+id+'/favorite',{method:'PUT',body:{favorite}})),
   tool('project_get', 'Read one project by ID.', { id }, ['id'], ({ id }, ctx) => project(ctx, id), 'read'),
   tool(
     'project_create',
@@ -238,6 +241,11 @@ export const tools = [
     {
       query,
       parentId,
+      tags:{...tags,description:'Match any selected tag, ignoring case. Available tags are returned in the result.'},
+      tagMode:{type:'string',enum:['any','all','untagged'],description:'Defaults to any. Untagged ignores selected tags.'},
+      watcher:string('Explicit task watcher username'),
+      sort:{type:'string',enum:['created','deadline'],description:'Optional ordering. Missing deadlines always come last.'},
+      direction:{type:'string',enum:['asc','desc'],description:'With sort only. Defaults to ascending.'},
       blockedOnly: { type: 'boolean', description: 'Only tasks with unfinished prerequisites. Combine with openOnly for active work.' },
       projectId,
       status,
@@ -251,7 +259,9 @@ export const tools = [
     async (a, ctx) => {
       const search = a.query?.trim();
       const number = search?.match(/^[№#]?\s*(\d+)$/)?.[1];
-      const tasks = [...(await ctx.api('/api/tasks')).tasks].sort((a, b) => a.number - b.number);
+      const data = await ctx.api('/api/tasks');
+      const selected = new Set((a.tags ?? []).map(tag=>tag.trim().toLowerCase()));
+      const tasks = [...data.tasks].sort((a, b) => a.number - b.number);
       const graph = new Map(tasks.map(t => [t.id, {
         childIds: [], completedChildren: 0, blockedByIds: [], dependentIds: [], incomingRelatedIds: [],
       }]));
@@ -272,6 +282,10 @@ export const tools = [
         .filter(t => {
           const people = t.assignees ?? (t.assignee ? [t.assignee] : []);
           return (
+            (a.tagMode==='untagged' ? !t.tags?.length : !selected.size ||
+              (a.tagMode==='all' ? [...selected].every(tag=>t.tags?.some(v=>v.toLowerCase()===tag)) :
+                t.tags?.some(tag=>selected.has(tag.toLowerCase())))) &&
+            (!a.watcher || t.watchers?.includes(a.watcher)) &&
             (a.parentId === undefined || (t.parentId ?? null) === a.parentId) &&
             (!a.blockedOnly || graph.get(t.id).blockedByIds.length > 0) &&
             (a.projectId === undefined || t.projectId === a.projectId) &&
@@ -280,11 +294,20 @@ export const tools = [
             (!a.openOnly || (t.status !== 'done' && t.status !== 'backlog')) &&
             (!a.dueBefore || (t.dueDate && t.dueDate < a.dueBefore)) &&
             (a.assignee === undefined || (a.assignee ? people.includes(a.assignee) : !people.length)) &&
-            (String(t.number) === number || matches(search, t.title, t.description, ...t.checklist.map(i => i.text)))
+            (String(t.number) === number || matches(search, t.title, t.description, ...(t.tags ?? []), ...t.checklist.map(i => i.text)))
           );
         });
       // A specific parent's children keep creation order, including across pages.
-      if (!a.parentId) {
+      if (a.sort) {
+        const sign = a.direction==='desc' ? -1 : 1;
+        rows.sort((x,y)=>{
+          if (a.sort==='deadline') {
+            if (Boolean(x.dueDate) !== Boolean(y.dueDate)) return x.dueDate ? -1 : 1;
+            return sign*(x.dueDate||'').localeCompare(y.dueDate||'') || y.number-x.number;
+          }
+          return sign*((x.createdAt||'').localeCompare(y.createdAt||'') || x.number-y.number);
+        });
+      } else if (!a.parentId) {
         rows.sort(
           (a, b) =>
             priority.enum.indexOf(b.priority) - priority.enum.indexOf(a.priority) ||
@@ -302,7 +325,7 @@ export const tools = [
         attachmentCount: attachments?.length ?? 0,
         url: taskUrl(ctx, task.id),
       }));
-      return { ...result, users: ctx.session.users };
+      return { ...result, tags:data.tags ?? [], users: ctx.session.users };
     },
     'read'
   ),
@@ -394,19 +417,34 @@ export const tools = [
     ['taskId', 'id', 'revision'],
     ({ taskId, id, revision }, ctx) => ctx.api(comments(taskId) + '/' + id, { method: 'DELETE', body: { revision } })
   ),
+  tool('tracker_inbox_count','Count unread notifications for this account.',{},[],
+    (_,ctx)=>ctx.api('/api/tracker/inbox/count'),'read'),
   tool(
     'tracker_inbox',
-    'Read your latest 100 task notifications and unread count without marking anything read.',
-    {},
+    'Read project and task notifications, including deep links to comments. Use nextBefore to page back. Filters apply to each page. Reading leaves notifications unread.',
+    {before:integer,mentionsOnly:{type:'boolean'},unreadOnly:{type:'boolean'}},
     [],
-    (_, ctx) => ctx.api('/api/tracker/inbox'),
+    async ({before,mentionsOnly,unreadOnly},ctx)=>{
+      const query=new URLSearchParams();
+      if(before)query.set('before',String(before));
+      if(mentionsOnly||unreadOnly)query.set('filter',mentionsOnly?'mentions':'unread');
+      const result=await ctx.api('/api/tracker/inbox'+(query.size?'?'+query:''));
+      const items=result.items.filter(i=>(!mentionsOnly||i.mention)&&(!unreadOnly||!i.read)).map(i=>({
+        ...i,url:new URL(i.taskId ? '/#tracker?task='+encodeURIComponent(i.taskId)+(i.commentId?'&comment='+i.commentId:'')
+          : '/#projects/'+encodeURIComponent(i.projectId),ctx.origin).href
+      }));
+      return {...result,items};
+    },
     'read'
   ),
   tool(
     'tracker_mark_read',
-    'Mark selected notifications in your own inbox as read.',
-    { ids: { type: 'array', items: integer, minItems: 1, maxItems: 100 } },
-    ['ids'],
-    ({ ids }, ctx) => ctx.api('/api/tracker/inbox/read', { method: 'POST', body: { ids } })
+    'Mark selected notifications or all notifications in your own inbox as read. Supply exactly one of ids or all:true.',
+    { ids: { type: 'array', items: integer, minItems: 1, maxItems: 100 }, all:{type:'boolean'} },
+    [],
+    ({ids,all},ctx)=>{
+      if(Boolean(ids)===Boolean(all))throw Error('Choose ids or all:true.');
+      return ctx.api('/api/tracker/inbox/read',{method:'POST',body:all?{all:true}:{ids}});
+    }
   ),
 ];

@@ -17,7 +17,7 @@ const select = (() => {
     return svg;
   };
   const fold = value => String(value).toLocaleLowerCase('ru').replaceAll('ё','е');
-  return function select(label, items, initial) {
+  return function select(label, items, initial, { searchable = false } = {}) {
     const trigger = node('button', 'trigger');
     const caption = node('span', 'caption');
     const id = 'dp-list-' + (++serial);
@@ -63,7 +63,7 @@ const select = (() => {
       list.setAttribute('aria-label',label);
       list.tabIndex = -1;
       let search, active = -1, prefix = '', lastKey = 0;
-      if (items.length >= 7) {
+      if (searchable || items.length >= 7) {
         const wrap = node('div','search');
         search = node('input','input');
         search.type = 'search';
@@ -152,7 +152,7 @@ const select = (() => {
         else if (r.bottom > viewport.bottom) list.scrollTop += r.bottom-viewport.bottom;
       }
       function sync() {
-        const term = fold(search?.value || '').trim();
+        const term = fold(search?.value || '').trim().replace(/^#(?=\d)/, '№');
         for (const {option,value,name} of options) {
           option.hidden = !name.includes(term);
           option.setAttribute('aria-selected',String(value===selected));

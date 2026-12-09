@@ -62,19 +62,81 @@ const { create, read, leaveTask } = (() => {
     n.setAttribute('aria-label', placeholder);
     return n;
   }
-  function people(selected) {
+  function people(selected, prefix = '') {
     const list = el('div', null, 'dt-people');
     for (const name of board.users) {
       const box = el('input');
       box.type = 'checkbox';
       box.value = name;
       box.checked = selected.includes(name);
-      box.setAttribute('aria-label', name);
+      box.setAttribute('aria-label', prefix + name);
       const face = avatar(name);
       face.setAttribute('aria-hidden', 'true');
       list.append(group('label', 'dt-person', box, face, el('span', name), icon('check')));
     }
     return list;
+  }
+  function tagEditor(initial) {
+    const draft = input('Добавить тег', '', 2048);
+    const chips = el('div', null, 'dt-tags');
+    const suggestions = el('div', null, 'dt-tags dt-suggestions');
+    const fold = (s) => s.normalize('NFC').trim().toLowerCase();
+    const known = new Map([...(board.tags || []), ...initial].map((tag) => [fold(tag), tag]));
+    let selected = [...initial];
+    const unique = (items) => [...new Map(items.map((s) => [fold(s), known.get(fold(s)) || s])).values()];
+    const values = () => unique([...selected, ...draft.value.split(',').map((s) => s.trim()).filter(Boolean)]);
+    function validate(items) {
+      if (items.length > 32) throw Error('В задаче может быть до 32 тегов.');
+      if (items.some((s) => s.length > 40)) throw Error('Сократите каждый тег до 40 символов.');
+    }
+    function sync(items) {
+      selected = [...items];
+      for (const tag of selected) known.set(fold(tag), tag);
+      draft.value = '';
+      paint();
+    }
+    function update(items) {
+      validate(items);
+      sync(items);
+      draft.dispatchEvent(new Event('change', { bubbles: true }));
+      focusField(draft);
+    }
+    function paint() {
+      chips.replaceChildren();
+      suggestions.replaceChildren();
+      for (const tag of selected) {
+        const chip = btn(tag, () => {
+          selected = selected.filter((s) => s !== tag);
+          paint();
+          draft.dispatchEvent(new Event('change', { bubbles: true }));
+          focusField(draft);
+        }, 'dt-tag');
+        chip.append(icon('close'));
+        chip.setAttribute('aria-label', 'Убрать тег ' + tag);
+        chips.append(chip);
+      }
+      const used = new Set(selected.map(fold));
+      for (const [key, tag] of known) {
+        if (used.has(key) || !key.includes(fold(draft.value))) continue;
+        const suggestion = btn(tag, () => update([...selected, tag]), 'dt-tag');
+        suggestion.setAttribute('aria-label', 'Добавить тег ' + tag);
+        suggestions.append(suggestion);
+        if (suggestions.childElementCount === 6) break;
+      }
+    }
+    const add = control('Добавить тег', 'plus', () => update(values()), 'dt-icon');
+    draft.oninput = paint;
+    draft.onkeydown = (e) => {
+      if (!e.isComposing && ['Enter', ','].includes(e.key)) {
+        e.preventDefault();
+        add.click();
+      }
+    };
+    paint();
+    return {
+      node: group('div', 'dt-tag-editor', chips, group('div', 'dt-field dt-tag-input', draft, add), suggestions),
+      values, validate, sync,
+    };
   }
   function richText(text) {
     return renderMarkdown(
@@ -238,7 +300,10 @@ const { create, read, leaveTask } = (() => {
           files(c.attachments, id),
           btn('Ответить', () => respond(c), 'dt-quiet'),
         );
-        list.append(group('div', 'dt-comment', avatar(c.author), content));
+        const entry = group('div', 'dt-comment', avatar(c.author), content);
+        entry.dataset.commentId = String(c.id);
+        entry.tabIndex = -1;
+        list.append(entry);
       }
       if (!list.childElementCount) list.append(el('p', 'Пока нет комментариев.', 'dt-empty'));
     }
@@ -287,7 +352,7 @@ const { create, read, leaveTask } = (() => {
       entry = {};
       board.tasks.push(entry);
     }
-    for (const key of ['id', 'number', 'title', 'projectId', 'status', 'revision', 'parentId', 'dependsOn', 'relatedIds'])
+    for (const key of ['id', 'number', 'title', 'projectId', 'status', 'revision', 'parentId', 'dependsOn', 'relatedIds', 'tags', 'watchers'])
       entry[key] = t[key];
   }
   function relations(current, warning) {
@@ -333,12 +398,16 @@ const { create, read, leaveTask } = (() => {
         add.click();
       }
     };
+    const pending = new Map();
     function picker(name, submit, options, apply) {
-      const menu = select(name, [['', 'Выберите задачу'], ...options.map((t) => [t.id, label(t)])], '');
+      const menu = select(name, [['', 'Выберите задачу'], ...options.map((t) => [t.id, label(t)])], pending.get(name) || '', { searchable: true });
       const button = btn(submit, () => apply(options.find((t) => t.id === menu.value)));
       menu.disabled = !options.length;
-      button.disabled = true;
-      menu.onchange = () => { button.disabled = !menu.value; };
+      menu.onchange = () => {
+        pending.set(name, menu.value);
+        button.disabled = !menu.value;
+      };
+      menu.onchange();
       return group('div', 'dt-choose', field(name, menu), button);
     }
     function paint() {
@@ -415,7 +484,7 @@ const { create, read, leaveTask } = (() => {
     paint();
     return { node, parent, paint, dirty: () => !!draft.value.trim() };
   }
-  function render(task, activity = []) {
+  function render(task, activity = [], commentId) {
     if (task) remember(task);
     const dependencyWarning = el('p', '', 'dt-dependency-warning');
     dependencyWarning.hidden = true;
@@ -440,19 +509,70 @@ const { create, read, leaveTask } = (() => {
     date.value = task?.dueDate || '';
     date.setAttribute('aria-label', 'Срок');
     const members = people(task?.assignees || []),
+      watchers = people(task?.watchers || [], 'Наблюдатель · '),
+      tags = tagEditor(task ? task.tags || [] : activeTags.slice(0,32)),
       checks = checklist(task?.checklist || []);
+    const inherited = el('p', '', 'dt-empty');
+    function projectWatchers() {
+      const names = board.projects.find((p) => p.id === project.value)?.watchers || [];
+      inherited.hidden = !names.length;
+      inherited.textContent = 'За всеми задачами проекта наблюдают ' + names.join(', ') + '.';
+    }
+    project.onchange = projectWatchers;
+    projectWatchers();
     const thread = task ? discussion(task.id, activity) : null;
     const view = el('div', null, 'dt-summary');
-    const editor = group('div', 'dt-editor', field('Название', title), field('Описание · Markdown', desc));
+    const editor = group('div', 'dt-editor', field('Описание · Markdown', desc));
+    const heading = el('h2');
+    const rename = action('Сохранить название', 'check', async () => {
+      const value = title.value.trim();
+      if (!value) throw Error('Введите название задачи.');
+      if (value !== task.title) {
+        task = await locked(titleEditor, () => call('task_update', {
+          id: task.id, revision: task.revision, title: value,
+        }));
+        remember(task);
+      }
+      baseline.title = task.title;
+      closeTitle();
+      note.textContent = 'Название сохранено';
+    });
+    const cancel = btn('Отмена', () => closeTitle());
+    const titleEditor = group('div', 'dt-editor', field('Название', title));
+    if (task) titleEditor.append(group('div', 'dt-footer', cancel, rename));
+    function closeTitle() {
+      title.value = task.title;
+      titleEditor.hidden = true;
+      heading.hidden = false;
+      heading.setAttribute('aria-label', task.title);
+      heading.replaceChildren(titleButton);
+      titleButton.replaceChildren(el('span', task.title), icon('edit'));
+      focusField(titleButton);
+    }
+    const titleButton = btn('', () => {
+      heading.hidden = true;
+      titleEditor.hidden = false;
+      focusField(title);
+      title.select();
+    }, 'dt-title-edit');
+    titleButton.setAttribute('aria-label', 'Изменить название');
+    title.onkeydown = (e) => {
+      if (!task || e.isComposing) return;
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+        (e.key === 'Enter' ? rename : cancel).click();
+      }
+    };
+    heading.hidden = !task;
+    if (task) closeTitle();
     function edit(active) {
       view.hidden = active;
       editor.hidden = !active;
-      if (active) focusField(title);
+      if (active) focusField(desc);
     }
     function summary() {
       if (!task) return;
       view.replaceChildren(
-        el('h2', task.title),
         richText(task.description || ''),
         files(task.attachments, task.id),
         action('Изменить текст', 'edit', () => edit(true), 'dt-quiet'),
@@ -474,6 +594,8 @@ const { create, read, leaveTask } = (() => {
           ...previous.filter((n) => selected.includes(n)),
           ...selected.filter((n) => !previous.includes(n)),
         ],
+        watchers: Array.from(watchers.querySelectorAll(':checked'), (n) => n.value),
+        tags: tags.values(),
         checklist: checks.values(),
       };
     }
@@ -487,6 +609,7 @@ const { create, read, leaveTask } = (() => {
       async () => {
         const fields = values();
         note.textContent = '';
+        tags.validate(fields.tags);
         if (!fields.title) throw Error('Введите название задачи.');
         if (date.validity.badInput) throw Error('Проверьте срок задачи.');
         if (fields.checklist.some((s) => !s.text))
@@ -510,8 +633,10 @@ const { create, read, leaveTask } = (() => {
           checks.sync(task.checklist);
           title.value = task.title;
           desc.value = task.description || '';
+          tags.sync(task.tags || []);
           baseline = values();
         }
+        if (!titleEditor.hidden) closeTitle();
         summary();
         edit(false);
         note.textContent = 'Сохранено';
@@ -528,7 +653,7 @@ const { create, read, leaveTask } = (() => {
       back,
       el('span', task ? 'Задача №' + task.number : 'Новая задача', 'dt-id'),
     );
-    const intro = group('div', 'dt-block dt-intro', view, editor);
+    const intro = group('div', 'dt-block dt-intro', heading, titleEditor, view, editor);
     const settings = group(
       'div',
       'dt-block dt-settings',
@@ -537,6 +662,8 @@ const { create, read, leaveTask } = (() => {
       field('Приоритет', priority),
       field('Срок', date),
       field('Исполнители', members),
+      group('div', 'dt-field', field('Наблюдатели', watchers), inherited),
+      field('Теги', tags.node),
     );
     const grid = group(
       'div',
@@ -564,13 +691,26 @@ const { create, read, leaveTask } = (() => {
     main.replaceChildren(page);
     if(!task)focusField(title);
     window.scrollTo(0, 0);
+    if (commentId != null) {
+      const target = [...page.querySelectorAll('[data-comment-id]')]
+        .find((item) => item.dataset.commentId === String(commentId));
+      if (target) {
+        target.classList.add('dt-highlight');
+        target.scrollIntoView({ block: 'center' });
+        focusField(target);
+      } else {
+        note.textContent = 'Комментарий больше недоступен.';
+        note.scrollIntoView({ block: 'center' });
+      }
+    }
   }
   return {
     create: () => render(null),
-    read: async (id) => {
+    read: async (id, commentId) => {
       const [{ task, activity }, snapshot] = await Promise.all([call('task_get', { id }), call('workspace')]);
       board = snapshot;
-      render(task, activity);
+      refreshBadge(board.unreadCount);
+      render(task, activity, commentId);
     },
     leaveTask,
   };

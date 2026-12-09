@@ -14,15 +14,15 @@ export const tools = [{
     'openai/ui':{entrypoints:[{type:'global'},{type:'thread'}]},
   },
   async run(_,ctx) {
-    const data = await ctx.api('/api/workspace');
-    const projects = data.projects.map(({id,title})=>({id,title}));
-    const tasks = data.tasks.map(({id,title,number,status,revision,parentId=null,dependsOn=[],relatedIds=[],projectId,assignees,dueDate,priority,assignee,checklist=[],commentCount=0,attachments=[]})=>
-      ({id,title,number,status,revision,parentId,dependsOn,relatedIds,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority,commentCount,files:attachments.length,steps:checklist.length,completed:checklist.filter(step=>step.done).length}));
+    const [data,{unreadCount}] = await Promise.all([ctx.api('/api/workspace'),ctx.api('/api/tracker/inbox/count')]);
+    const projects = data.projects.map(({id,title,revision,favorite=false,watchers=[]})=>({id,title,revision,favorite,watchers}));
+    const tasks = data.tasks.map(({id,title,number,createdAt,status,revision,description="",tags=[],watchers=[],parentId=null,dependsOn=[],relatedIds=[],projectId,assignees,dueDate,priority,assignee,checklist=[],commentCount=0,attachments=[]})=>
+      ({id,title,number,createdAt,status,revision,description:description.slice(0,240),tags,watchers,parentId,dependsOn,relatedIds,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority,commentCount,files:attachments.length,steps:checklist.length,completed:checklist.filter(step=>step.done).length}));
     const url = ctx.origin + '/#tracker';
     const backlog = tasks.filter(t=>t.status==='backlog').length;
     const open = tasks.filter(t=>t.status!=='done'&&t.status!=='backlog').length;
     return {content:[{type:'text',text:'dpages · '+projects.length+' проектов · '+open+' открытых задач · в бэклоге '+backlog+'. '+url}],
-      structuredContent:{url,projects:projects.length,open,backlog,total:tasks.length},
-      _meta:{board:{projects,tasks,url,user:ctx.session.user,users:ctx.session.users}}};
+      structuredContent:{url,projects:projects.length,open,backlog,unreadCount,total:tasks.length},
+      _meta:{board:{projects,tasks,tags:data.tags??[],unreadCount,url,user:ctx.session.user,users:ctx.session.users}}};
   }
 }];

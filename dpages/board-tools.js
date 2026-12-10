@@ -2,7 +2,7 @@
 const displayKey=()=>{const host=new URL(board.url).origin;return 'dpages.display.'+(host==='https://dpages.top'?'':host+'.')+board.user};
 let optionsOpen=false,assignedTo='',priorityFilter='',stateFilter='';
 const priorityLabels={urgent:'Срочный',high:'Высокий',normal:'Обычный',low:'Низкий',none:'Без приоритета'};
-const stateLabels={todo:'В планах',doing:'В работе',review:'На проверке',done:'Готово',blocked:'Ждут выполнения',late:'Просрочены'};
+const stateLabels={active:'Активные',today:'На сегодня',soon:'Ближайшие 3 дня',todo:'В планах',doing:'В работе',review:'На проверке',done:'Готово',blocked:'Ждут выполнения',late:'Просрочены'};
 let preferences,activeTags=[],tagMode="any",favoritesOnly=false;
 function loadPreferences(){
   const defaults={sort:'created',direction:'desc',hide:false};
@@ -137,6 +137,10 @@ document.addEventListener('visibilitychange',checkCount);
 async function openInbox(){
   if(!board)return;
   const {box,body,run}=dialog('Уведомления');
+  let changed=false;
+  box.addEventListener('close',()=>{
+    if(changed&&onHome())act(reload);
+  });
   let items=[],before=null,mode='all',unread=0,unreadMentions=0;
   async function load(more=false){
     const result=await call('tracker_inbox',{mentionsOnly:mode==='mentions',unreadOnly:mode==='unread',...(more?{before}:{})});
@@ -146,12 +150,13 @@ async function openInbox(){
   async function mark(item){
     if(!item.read){
       await call('tracker_mark_read',{ids:[item.id]});
-      item.read=true;if(item.mention)unreadMentions=Math.max(0,unreadMentions-1);
+      changed=true;item.read=true;if(item.mention)unreadMentions=Math.max(0,unreadMentions-1);
       unread=Math.max(0,unread-1);refreshBadge(unread);paint();
     }
   }
   async function open(item,commentId=item.commentId){
     await mark(item);
+    if(item.taskId)changed=false;
     box.close();
     if(item.taskId)return leaveTask(()=>read(item.taskId,commentId));
     return rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
@@ -165,7 +170,7 @@ async function openInbox(){
       b.setAttribute('aria-pressed',String(mode===key));return b;
     }
     const toggle=tab('Упоминания'+(unreadMentions?' · '+unreadMentions:''),'mentions');
-    const clear=btn('Отметить всё прочитанным',()=>run(async()=>{await call('tracker_mark_read',{all:true});await load()}));
+    const clear=btn('Отметить всё прочитанным',()=>run(async()=>{await call('tracker_mark_read',{all:true});changed=true;await load()}));
     clear.disabled=!unread;
     body.replaceChildren(row(toggle,tab('Непрочитанные','unread'),control('Обновить уведомления','refresh',()=>run(()=>load()))),clear);
     body.append(btn('Настроить push и Telegram в хабе',()=>run(()=>rpc('ui/open-link',{url:new URL('/?open=inbox',board.url).href}))));

@@ -87,9 +87,13 @@ function taskCard(t,project,index,children){
   const jump=control('Открыть родительскую задачу №'+parent.number+' · '+parent.title,'up',()=>read(parent.id),'parent-jump');
   return group('div','child-card',card,jump);
 }
-function show(data){
+function setup(data){
   board=data;detail=null;preferences??=loadPreferences();refreshBadge(data.unreadCount);
   $('#user').replaceChildren(avatar(data.user),el('span',data.user));
+}
+function show(data){
+  currentPage='tracker';
+  setup(data);
   const names=new Map(projects()),index=new Map(),children=new Map();
   for(const t of data.tasks){
     index.set(t.id,t);
@@ -132,7 +136,9 @@ function show(data){
     for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));
     [...views.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(layout===(i?'list':'board'))));
     const needle=query.trim().toLowerCase().replace(/^[#№]\s*/,'');
-    const today=new Date();today.setHours(0,0,0,0);
+    const now=new Date();
+    const today=data.home?.today||[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+    const soon=new Date(Date.parse(today)+3*86400000).toISOString().slice(0,10);
     const selected=[
       assignedTo&&(assignedTo==='@none'?'Без исполнителя':assignedTo),
       priorityFilter&&priorityLabels[priorityFilter],stateFilter&&stateLabels[stateFilter],
@@ -143,8 +149,12 @@ function show(data){
     applied.firstChild.textContent=selected.join(' · ');
     applied.hidden=!selected.length&&!filter&&!needle&&!mine;
     const matchesState=t=>{
-      if(stateFilter==='blocked')return t.status!=='done'&&t.dependsOn?.some(id=>index.has(id)&&index.get(id).status!=='done');
-      if(stateFilter==='late')return !['done','backlog'].includes(t.status)&&t.dueDate&&new Date(t.dueDate+'T00:00:00')<today;
+      const active=['todo','doing','review'].includes(t.status);
+      if(stateFilter==='active')return active;
+      if(stateFilter==='blocked')return active&&t.dependsOn?.some(id=>index.has(id)&&index.get(id).status!=='done');
+      if(stateFilter==='late')return active&&t.dueDate&&t.dueDate<today;
+      if(stateFilter==='today')return active&&t.dueDate===today;
+      if(stateFilter==='soon')return active&&t.dueDate>today&&t.dueDate<=soon;
       return !stateFilter||t.status===stateFilter;
     };
     const favorites=new Set(board.projects.filter(p=>p.favorite).map(p=>p.id));
@@ -184,6 +194,10 @@ function show(data){
     }
   }
   project.onchange=()=>{filter=project.value;projectActions(actions);render()};search.oninput=()=>{query=search.value;render()};
-  main.replaceChildren(heading,group('div','switches',tabs,views),filters,options,applied,explanation,grid);render();
+  main.replaceChildren(pageTabs(),heading,group('div','switches',tabs,views),filters,options,applied,explanation,grid);render();
 }
-async function reload(){show(await call('workspace'))}
+async function reload(){
+  const tracker=currentPage==='tracker';
+  const data=await call('workspace',{view:tracker&&!['today','soon','late'].includes(stateFilter)?'tracker':'overview'});
+  if(tracker)show(data);else landing(data);
+}

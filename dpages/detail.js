@@ -770,7 +770,7 @@ const { create, read, leaveTask } = (() => {
     const warning = el('div', null, 'dt-warning');
     warning.hidden = true;
     warning.setAttribute('role', 'alert');
-    const back = action('Доска', 'back', () => leaveTask(reload), 'dt-quiet');
+    const back = action(currentPage==='overview'?'Главная':'Доска', 'back', () => leaveTask(reload), 'dt-quiet');
     const top = group(
       'div',
       'dt-top',
@@ -832,7 +832,7 @@ const { create, read, leaveTask } = (() => {
   return {
     create: stage => render(null,[],null,stage),
     read: async (id, commentId) => {
-      const [{ task, activity }, snapshot] = await Promise.all([call('task_get', { id }), call('workspace')]);
+      const [{ task, activity }, snapshot] = await Promise.all([call('task_get', { id }), call('workspace',{view:'tracker'})]);
       board = snapshot;
       refreshBadge(board.unreadCount);
       render(task, activity, commentId);

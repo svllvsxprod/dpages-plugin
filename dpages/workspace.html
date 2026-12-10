@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>delsteg · Задачи</title>
+<title>delsteg</title>
 <style>/*fonts*//*styles*/</style></head>
 <body>
 <header class="top"><button class="brand" aria-label="Разделы хаба" aria-haspopup="dialog" title="Разделы хаба"><img width="32" height="32" src="__LOGO__" alt="">__WORDMARK__</button>
 <div id="user"></div><button id="refresh" aria-label="Обновить" title="Обновить"></button>
 <button id="open" aria-label="Открыть в хабе" title="Открыть в хабе">В хаб</button></header>
-<div id="error" role="alert"></div><main><div class="loading" role="status">Подключаем доску…</div></main>
+<div id="error" role="alert"></div><main><div class="loading" role="status">Открываем delsteg…</div></main>
 <script>
 'use strict';
 const $=s=>document.querySelector(s), main=$('main'), pending=new Map();
@@ -37,7 +37,7 @@ function rpc(method,params={}){
   });
 }
 function error(e){
-  if(!board)main.replaceChildren(group('section','no-results',icon('refresh'),el('b','Не удалось открыть доску'),
+  if(!board)main.replaceChildren(group('section','no-results',icon('refresh'),el('b','Не удалось открыть delsteg'),
     el('span','Проверьте подключение и вход в delsteg.'),btn('Попробовать снова',reload,'primary')));
   $('#error').textContent=e.message;
 }
@@ -73,7 +73,7 @@ $('.brand').onclick=()=>{
   panel.setAttribute('aria-label','Разделы хаба');
   panel.append(group('div','heading',el('h2','Разделы хаба'),control('Закрыть','close',()=>panel.close())),
     el('p','Открыть раздел на сайте delsteg. В чате можно управлять каждым разделом через плагин.'));
-  for(const [route,title] of Object.entries({projects:'Проекты',tracker:'Трекер',clients:'Кабинеты заказчиков',finance:'Финансы',documents:'Документы',notes:'Заметки',vault:'Доступы',infrastructure:'Инфраструктура'})){
+  for(const [route,title] of Object.entries({home:'Главная',projects:'Проекты',tracker:'Трекер',clients:'Кабинеты заказчиков',finance:'Финансы',documents:'Документы',notes:'Заметки',vault:'Доступы',infrastructure:'Инфраструктура'})){
     const link=btn(title,()=>{panel.close();return rpc('ui/open-link',{url:new URL('#'+route,board.url).href})});
     link.append(icon('external'));panel.append(link);
   }
@@ -87,15 +87,15 @@ $('.brand').onclick=()=>{
 $('#refresh').append(icon('refresh'));
 $('#open').append(icon('external'));
 $('#refresh').onclick=()=>act(()=>leaveTask(()=>detail?read(detail):reload()));
-$('#open').onclick=()=>act(()=>board&&rpc('ui/open-link',{url:board.url+(detail?'?task='+encodeURIComponent(detail)+'&view=full':'')}));
+$('#open').onclick=()=>act(()=>board&&rpc('ui/open-link',{url:onHome()?new URL('#home',board.url).href:board.url+(detail?'?task='+encodeURIComponent(detail)+'&view=full':'')}));
 addEventListener('message',e=>{
   const m=e.data;if(e.source!==parent||m?.jsonrpc!=='2.0')return;
   if(pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id);return}
-  if(m.method==='ui/notifications/tool-result'&&m.params?._meta?.board&&!board)show(m.params._meta.board);
+  if(m.method==='ui/notifications/tool-result'&&m.params?._meta?.board&&!board)landing(m.params._meta.board);
   if(m.method==='ui/notifications/host-context-changed')applyTheme(m.params);
   if(m.method==='ui/resource-teardown')post({id:m.id,result:{}});
 });
-rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.7.1'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.8.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
   applyTheme(result.hostContext);
   post({method:'ui/notifications/initialized',params:{}});
   new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);

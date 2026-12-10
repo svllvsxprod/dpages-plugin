@@ -188,7 +188,7 @@ function parse(source, members, h, found, attachment) {
         case 'table': {
           const row = (cells, tag) => h('tr', {}, cells.map((cell, i) =>
             h(tag, { class: 'md-' + (t.align[i] || 'left'), scope: tag === 'th' ? 'col' : null }, children(cell.tokens))));
-          return h('div', { class: 'md-table' }, h('table', {},
+          return h('div', { class: 'md-table', tabindex: '0', role: 'region', 'aria-label': 'Таблица' }, h('table', {},
             h('thead', {}, row(t.header, 'th')), h('tbody', {}, t.rows.map(cells => row(cells, 'td')))));
         }
         case 'link': case 'image': {

@@ -244,6 +244,8 @@ const stageFields = {title,text:str,url:{...str,description:'Public HTTPS link, 
   doneText:str,nextText:str,needsText:str,startDate:date,dueDate:date,targetStatus:status,
   images:array(object({id,caption:str},['id']),8)};
 const withLink = (ctx,row)=>({...row,clientUrl:new URL('/client#room='+segment(row.id),ctx.origin).href});
+tool('client_support_count','Count open and overdue support tickets across all team customer rooms without retrieving private reports.',{},[],
+  (_,ctx)=>ctx.api(rooms+'/support-count'),'read'),
 tool('client_list','List customer rooms, their open and overdue support counts, latest updates and mail readiness.',{},[],async (_,ctx)=>{
   const data = await ctx.api(rooms);
   return {...data,rooms:data.rooms.map(row=>withLink(ctx,row))};

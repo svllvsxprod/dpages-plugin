@@ -1,6 +1,6 @@
 // Task views live entirely inside the MCP frame. Keep the editor and discussion
 // mounted independently so a comment cannot replace unsaved task edits.
-const { create, read, leaveTask } = (() => {
+const { create, read, leaveTask, richText } = (() => {
   const priorities = [
     ['none', 'Без приоритета'],
     ['low', 'Низкий'],
@@ -303,6 +303,33 @@ const { create, read, leaveTask } = (() => {
   }
   function discussion(id, activity) {
     const comments = activity.filter((c) => c.type === 'comment');
+    const edits = new Map();
+    function editOwn(c) {
+      const editor = input('Изменить комментарий', c.text, 32000, true);
+      const cancel = btn('Отмена', () => { edits.delete(c.id); paint(); });
+      const save = btn('Сохранить комментарий', async () => {
+        const text=editor.value.trim();
+        if(!text&&!c.attachments?.length)throw Error('Введите комментарий.');
+        const updated=await locked(panel,()=>call('comment_update',{
+          taskId:id,id:c.id,revision:c.revision,text,
+          attachments:(c.attachments||[]).map(({id})=>({id}))
+        }));
+        Object.assign(c,updated);
+        edits.delete(c.id);paint();
+      },'primary');
+      const panel=group('div','dt-edit-comment',editor,row(cancel,save));
+      edits.set(c.id,panel);paint();focusField(editor);
+    }
+    function deleteOwn(c) {
+      const {box,body,run}=dialog('Удалить комментарий?');
+      body.append(el('p','Текст и вложения будут удалены. Ответы останутся.'),
+        row(btn('Отмена',()=>box.close()),btn('Удалить комментарий',()=>run(async()=>{
+          const removed=await locked(body,()=>call('comment_delete',{taskId:id,id:c.id,revision:c.revision}));
+          Object.assign(c,removed,{deleted:true});
+          if(replyTo===c.id)respond(null);
+          box.close();paint();
+        }),'primary')));
+    }
     const list = el('div', null, 'dt-thread'),
       count = el('span', null, 'dt-count');
     const draft = input('Комментарий · @участник', '', 32000, true);
@@ -353,10 +380,11 @@ const { create, read, leaveTask } = (() => {
             ),
           );
         }
-        content.append(
-          ...taskBody(c.text || '', c.attachments, id),
-          btn('Ответить', () => respond(c), 'dt-quiet'),
-        );
+        const own=c.author===board.user&&Number.isSafeInteger(c.revision);
+        const actions=row(btn('Ответить',()=>respond(c),'dt-quiet'));
+        if(own)actions.append(btn('Изменить',()=>editOwn(c),'dt-quiet'),btn('Удалить',()=>deleteOwn(c),'dt-quiet'));
+        if(edits.has(c.id))content.append(edits.get(c.id));
+        else content.append(...taskBody(c.text||'',c.attachments,id),actions);
         const entry = group('div', 'dt-comment', avatar(c.author), content);
         entry.dataset.commentId = String(c.id);
         entry.tabIndex = -1;
@@ -398,7 +426,7 @@ const { create, read, leaveTask } = (() => {
         draft,
         group('div', 'dt-footer', send),
       ),
-      dirty: () => !!draft.value.trim(),
+      dirty: () => !!draft.value.trim() || edits.size>0,
     };
   }
   // Relationship edits save immediately. Keep the editor, checklist and comment
@@ -837,6 +865,6 @@ const { create, read, leaveTask } = (() => {
       refreshBadge(board.unreadCount);
       render(task, activity, commentId);
     },
-    leaveTask,
+    leaveTask, richText,
   };
 })();

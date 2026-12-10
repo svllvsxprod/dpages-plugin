@@ -134,67 +134,150 @@ async function checkCount(){
 }
 setInterval(checkCount,60000);
 document.addEventListener('visibilitychange',checkCount);
+// Keep filters only inside this running frame, separate for each signed-in user.
+let inboxFilters;
 async function openInbox(){
   if(!board)return;
+  const owner=JSON.stringify([new URL(board.url).origin,board.user]);
+  if(inboxFilters?.owner!==owner)inboxFilters={owner,mode:'all',query:'',project:''};
+  const state=inboxFilters;
+  if(!board.projects.some(p=>p.id===state.project))state.project='';
   const {box,body,run}=dialog('Уведомления');
-  let changed=false;
+  box.classList.add('inbox-dialog');
+  let changed=false,items=[],before=null,unread=0,mentions=0,request=0,timer;
   box.addEventListener('close',()=>{
+    request++;clearTimeout(timer);
     if(changed&&onHome())act(reload);
   });
-  let items=[],before=null,mode='all',unread=0,unreadMentions=0;
-  async function load(more=false){
-    const result=await call('tracker_inbox',{mentionsOnly:mode==='mentions',unreadOnly:mode==='unread',...(more?{before}:{})});
-    items=more?[...items,...result.items]:result.items;
-    before=result.nextBefore;unread=result.unreadCount;unreadMentions=result.unreadMentions||0;refreshBadge(unread);paint();
-  }
-  async function mark(item){
-    if(!item.read){
-      await call('tracker_mark_read',{ids:[item.id]});
-      changed=true;item.read=true;if(item.mention)unreadMentions=Math.max(0,unreadMentions-1);
-      unread=Math.max(0,unread-1);refreshBadge(unread);paint();
+  const search=el('input');
+  search.type='search';search.autocomplete='off';search.maxLength=180;search.spellcheck=false;
+  search.placeholder='Текст, автор или № задачи';search.setAttribute('aria-label','Поиск по входящим');
+  search.value=state.query;
+  const project=select('Проект уведомлений',[['','Все проекты'],...projects().sort((a,b)=>a[1].localeCompare(b[1],'ru'))],state.project,{searchable:true});
+  const reset=btn('Сбросить фильтры',()=>{
+    state.query=search.value='';state.project=project.value='';state.mode='all';schedule();
+  },'home-link');
+  const status=el('span',null,'inbox-status');status.setAttribute('role','status');
+  const results=el('div',null,'inbox-results');
+  const tabs=row();
+  const refresh=control('Обновить уведомления','refresh',()=>schedule());
+  const clear=btn('',()=>run(async()=>{
+    // Capture the exact visible selection before any asynchronous work.
+    const visible=items.filter(i=>!i.read).map(i=>i.id);
+    if(filtered()){
+      for(let i=0;i<visible.length;i+=100){
+        await call('tracker_mark_read',{ids:visible.slice(i,i+100)});
+        changed=true;
+      }
+    }else{
+      await call('tracker_mark_read',{all:true});changed=true;
     }
+    if(box.open)await schedule();
+  }));
+  const settings=btn('Доставка уведомлений',()=>run(()=>rpc('ui/open-link',{url:new URL('#inbox/settings',board.url).href})),'home-link');
+  body.append(group('label','search',icon('search'),search),project,tabs,row(reset,status),results,row(clear,settings));
+  const filtered=()=>Boolean(state.query.trim()||state.project||state.mode!=='all');
+  const buttons=[['all','Все'],['unread','Непрочитанные'],['mentions','Упоминания']].map(([key,label])=>{
+    const b=btn(label,()=>{state.mode=key;return schedule()});
+    b.dataset.mode=key;b.dataset.label=label;return b;
+  });
+  tabs.append(...buttons,refresh);
+  function controls(loading){
+    for(const b of buttons){
+      b.setAttribute('aria-pressed',String(b.dataset.mode===state.mode));
+      b.textContent=b.dataset.label+(b.dataset.mode==='mentions'&&mentions?' · '+mentions:'');
+    }
+    reset.hidden=!filtered();
+    clear.disabled=loading||(filtered()?!items.some(i=>!i.read):!unread);
+    clear.textContent=filtered()?'Отметить показанные прочитанными':'Отметить всё прочитанным';
+    results.setAttribute('aria-busy',String(loading));
+  }
+  function schedule(delay=0,more=false){
+    clearTimeout(timer);
+    const token=++request;
+    if(!more){items=[];before=null;results.replaceChildren()}
+    controls(true);status.textContent='Ищем уведомления…';
+    const load=()=>run(async()=>{
+      try{
+        const args={mentionsOnly:state.mode==='mentions',unreadOnly:state.mode==='unread'};
+        if(state.query.trim())args.query=state.query.trim();
+        if(state.project)args.projectId=state.project;
+        if(more&&before)args.before=before;
+        const result=await call('tracker_inbox',args);
+        if(token!==request||!box.open)return;
+        items=more?[...items,...result.items]:result.items;
+        before=result.nextBefore;unread=result.unreadCount;mentions=result.unreadMentions||0;
+        refreshBadge(unread);paint();
+      }catch(e){
+        if(token!==request||!box.open)return;
+        controls(false);status.textContent='Не удалось загрузить уведомления';
+        throw e;
+      }
+    });
+    if(delay)timer=setTimeout(load,delay);else return load();
+  }
+  search.oninput=()=>{state.query=search.value;schedule(220)};
+  search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();schedule()}};
+  project.onchange=()=>{state.project=project.value;schedule()};
+  async function mark(item){
+    if(item.read)return;
+    await call('tracker_mark_read',{ids:[item.id]});
+    changed=true;item.read=true;
+    if(item.mention)mentions=Math.max(0,mentions-1);
+    unread=Math.max(0,unread-1);refreshBadge(unread);
   }
   async function open(item,commentId=item.commentId){
     await mark(item);
     if(item.taskId)changed=false;
     box.close();
     if(item.taskId)return leaveTask(()=>read(item.taskId,commentId));
-    return rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
+    if(item.projectId)return rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
+  }
+  function preview(item){
+    const details=el('details',null,'notice-preview');
+    details.append(el('summary','Подробнее'));
+    details.ontoggle=()=>{
+      if(!details.open||details.dataset.loaded)return;
+      details.dataset.loaded='true';
+      const content=el('div','Загружаем…');details.append(content);
+      run(async()=>{
+        try{
+          const full=await call('tracker_inbox_get',{id:item.id});
+          content.replaceChildren();
+          if(full.activityText)content.append(el('b',full.commentId?'Комментарий':'Что изменилось'),richText(full.activityText));
+          const meta=[stages[full.status]?.[0],full.dueDate&&'Срок · '+homeDate(full.dueDate)].filter(Boolean);
+          if(meta.length)content.append(el('small',meta.join(' · ')));
+          if(full.description)content.append(el('b',full.taskId?'Задача сейчас':'О проекте'),richText(full.description));
+          content.append(btn('Открыть уведомление в хабе',()=>rpc('ui/open-link',{url:new URL('#inbox/'+item.id,board.url).href}),'home-link'));
+        }catch(e){
+          delete details.dataset.loaded;content.remove();details.open=false;throw e;
+        }
+      }).catch(()=>{});
+    };
+    return details;
   }
   function paint(){
-    function tab(label,key){
-      const b=btn(label,()=>run(async()=>{
-        const old=mode;mode=mode===key?'all':key;
-        try{await load()}catch(e){mode=old;throw e}
-      }));
-      b.setAttribute('aria-pressed',String(mode===key));return b;
-    }
-    const toggle=tab('Упоминания'+(unreadMentions?' · '+unreadMentions:''),'mentions');
-    const clear=btn('Отметить всё прочитанным',()=>run(async()=>{await call('tracker_mark_read',{all:true});changed=true;await load()}));
-    clear.disabled=!unread;
-    body.replaceChildren(row(toggle,tab('Непрочитанные','unread'),control('Обновить уведомления','refresh',()=>run(()=>load()))),clear);
-    body.append(btn('Настроить push и Telegram в хабе',()=>run(()=>rpc('ui/open-link',{url:new URL('/?open=inbox',board.url).href}))));
-    const visible=items;
-    if(!visible.length)body.append(el('p',before?'На этой странице нет уведомлений по фильтру.':'Нет уведомлений'));
-    for(const item of visible){
+    controls(false);results.replaceChildren();
+    status.textContent=items.length?'Показано · '+items.length:filtered()?'Ничего не найдено':'Нет уведомлений';
+    for(const item of items){
       const b=btn('',()=>run(()=>open(item)),'notice');
       b.classList.toggle('unread',!item.read);
       const date=new Date(item.createdAt).toLocaleString('ru',{dateStyle:'short',timeStyle:'short'});
-      b.append(el('small',(item.read?'':'Новое · ')+item.author+' · '+date),
+      b.append(el('small',[!item.read&&'Новое',item.author,date].filter(Boolean).join(' · ')),
         el('b',(item.number?'№'+item.number+' · ':'Проект · ')+(item.title||item.projectTitle)),el('span',item.text));
       const actions=row();
       if(!item.read)actions.append(control('Отметить прочитанным · '+item.title,'check',()=>run(async()=>{
         await mark(item);
-        if(mode==='unread')await load();
+        if(state.mode==='unread')await schedule();else paint();
       })));
       if(item.taskId&&item.projectId)actions.append(btn(item.projectTitle||'К проекту',()=>run(async()=>{
         await mark(item);box.close();
         await rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
       })));
       if(item.commentId)actions.append(btn('К задаче',()=>run(()=>open(item,null))));
-      body.append(group('div','notice-row',b,actions));
+      results.append(group('div','notice-row',b,actions,preview(item)));
     }
-    if(before)body.append(btn('Показать ещё',()=>run(()=>load(true))));
+    if(before)results.append(btn('Показать ещё',()=>schedule(0,true)));
   }
-  body.append(el('p','Загружаем уведомления…'));await run(()=>load());
+  await schedule();
 }

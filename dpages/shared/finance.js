@@ -307,9 +307,10 @@ export function financePage(ctx) {
   function splitCell(line1, line2, isPlan) {
     const key1 = isPlan ? 'План Максиму' : 'Максим получил';
     const key2 = isPlan ? 'План Диме' : 'Дима получил';
-    return h('td', { class: 'finance-split-cell' }, h('span', { class: 'finance-mobile-label' }, isPlan ? 'По плану' : 'Получили'),
-      h('div', { class: 'finance-person' }, h('abbr', { class: 'person-maxim', title: key1 }, 'М'), line1),
-      h('div', { class: 'finance-person' }, h('abbr', { class: 'person-dima', title: key2 }, 'Д'), line2));
+    const wide = [line1,line2].some(line => line.textContent.length > 8);
+    return h('td', { class: 'finance-split-cell' + (wide ? ' wide-amount' : '') }, h('span', { class: 'finance-mobile-label' }, isPlan ? 'По плану' : 'Получили'),
+      h('div', { class: 'finance-person' }, h('abbr', { class: 'person-maxim', title: key1 }, 'М'), h('span',{class:'finance-person-name'},'Максим'), line1),
+      h('div', { class: 'finance-person' }, h('abbr', { class: 'person-dima', title: key2 }, 'Д'), h('span',{class:'finance-person-name'},'Дима'), line2));
   }
   function valueCell(child, key) {
     return h('td', { class: 'finance-number-cell value-' + key },

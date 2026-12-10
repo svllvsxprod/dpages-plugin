@@ -544,3 +544,7 @@ dp-picture:not([hidden]) { display:block; min-width:0; max-width:100%; margin-bl
 dp-picture button { display:block; padding:0; overflow:hidden; }
 dp-picture img, .dt-gallery img { display:block; width:auto; height:auto; max-width:100%; max-height:72vh; object-fit:contain; margin:auto; }
 .workspace-dialog.dt-gallery { width:calc(100% - 22px); }
+
+.dt-edit-comment{display:grid;gap:8px;min-width:0}
+.dt-edit-comment textarea{width:100%;min-height:7rem}
+.dt-message>.row{gap:4px}

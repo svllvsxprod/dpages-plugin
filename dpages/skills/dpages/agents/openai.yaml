@@ -1,0 +1,4 @@
+interface:
+  display_name: "delsteg"
+  short_description: "Задачи, проекты, финансы и входящие команды"
+  brand_color: "#FF6036"

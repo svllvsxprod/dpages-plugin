@@ -1,9 +1,9 @@
 {
   "name": "dpages",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Управление рабочим пространством delsteg от имени участника команды.",
   "author": {
-    "name": "dpages"
+    "name": "delsteg"
   },
   "homepage": "https://dpages.top",
   "mcpServers": "./.mcp.claude.json",

@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "dpages": {
+    "delsteg": {
       "command": "node",
       "args": ["./server.mjs"],
       "cwd": "./"

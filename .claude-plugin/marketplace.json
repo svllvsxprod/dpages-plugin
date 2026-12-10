@@ -1,10 +1,10 @@
 {
   "name": "dpages-team",
-  "description": "Плагины командного пространства dpages",
-  "owner": { "name": "dpages" },
+  "description": "Плагины командного пространства delsteg",
+  "owner": { "name": "delsteg" },
   "plugins": [{
     "name": "dpages",
     "source": "./dpages",
-    "description": "Задачи, проекты, финансы и документы команды dpages"
+    "description": "Задачи, проекты, финансы и документы команды delsteg"
   }]
 }

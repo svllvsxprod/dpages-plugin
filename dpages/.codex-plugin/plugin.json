@@ -1,9 +1,9 @@
 {
   "name": "dpages",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Управление рабочим пространством delsteg от имени участника команды.",
   "author": {
-    "name": "dpages"
+    "name": "delsteg"
   },
   "homepage": "https://dpages.top",
   "keywords": [
@@ -21,7 +21,7 @@
     "displayName": "delsteg",
     "shortDescription": "Проекты, задачи и финансы вашей команды",
     "longDescription": "Откройте доску, назначьте исполнителей, приложите макет или ответьте коллеге прямо из чата. Работайте с документами, расчётами и кабинетами заказчиков с правами своего аккаунта delsteg.",
-    "developerName": "dpages",
+    "developerName": "delsteg",
     "category": "Productivity",
     "capabilities": [
       "Interactive",

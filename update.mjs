@@ -143,6 +143,23 @@ function swap(dest,source) {
     catch(error) { fs.renameSync(join(staging,'old'),dest); throw error }
   } finally { if(fs.existsSync(dest)) remove(staging) }
 }
+// Only migrate the two exact, unmodified manifests distributed before the rename.
+// Other files in a local marketplace may belong to its owner.
+const legacyCatalogs = {
+  '.agents/plugins/marketplace.json':'70c28f518b4350ee5a5358ae925ff520e5513d498bfd1727506a83d3030274ed',
+  '.claude-plugin/marketplace.json':'cf7ebd6a822cf28243850564a345a38ebf2eedbd19a53ee2772cbd79efa61a07'
+}
+function catalogChanges(dir,fresh,git) {
+  return Object.keys(legacyCatalogs).filter(name=>{
+    const path=join(dir,name)
+    requireThat(fs.realpathSync(path)===join(fs.realpathSync(dir),name) && fs.lstatSync(path).isFile(),
+      'Недопустимый путь каталога '+name)
+    const current=tree(path)
+    if(current===tree(join(fresh,name))) return false
+    requireThat(git || current===legacyCatalogs[name],'В каталоге есть локальные правки '+name)
+    return true
+  })
+}
 export async function apply(client, first, {api=clientFor(client),get=download,store=root}={}) {
   const current=api.state()
   if (!first && !current.enabled) return 'Плагин удалён или выключен. Пропускаю.'
@@ -173,6 +190,7 @@ export async function apply(client, first, {api=clientFor(client),get=download,s
       requireThat(compare(release.version,sourceVersion)>=0,'В каталоге уже более новая версия')
       const same=tree(plugin)===expected
       requireThat(same || tree(plugin)===tree(current.cache),'Исходники изменены. Проверьте локальные правки.')
+      const catalogs=catalogChanges(dir,fresh,current.git)
       let replacement=join(fresh,'dpages')
       if(current.git) {
         const metadata=join(dir,'.codex-marketplace-install.json')
@@ -198,15 +216,23 @@ export async function apply(client, first, {api=clientFor(client),get=download,s
       fs.cpSync(current.git?dir:plugin,saved,{recursive:true,verbatimSymlinks:true})
       fs.cpSync(current.cache,join(backup,'installed'),{recursive:true})
       write(join(backup,'origin.json'),JSON.stringify({dir,git:current.git,version:current.version}))
+      if(!current.git) for(const name of catalogs)
+        fs.cpSync(join(dir,name),join(backup,'catalogs',name))
       let changed=false, activated=false
+      const migrated=[]
       try {
-        if(!same) {
+        if(!same || (current.git && catalogs.length)) {
           swap(current.git?dir:plugin,replacement)
           changed=true
         }
+        if(!current.git) for(const name of catalogs) {
+          requireThat(tree(join(dir,name))===legacyCatalogs[name],'Каталог изменился во время проверки')
+          swap(join(dir,name),join(fresh,name))
+          migrated.push(name)
+        }
         validate(dir,release.version)
-        requireThat(tree(plugin)===expected && tree(join(dir,'.agents/plugins/marketplace.json'))===
-          tree(join(fresh,'.agents/plugins/marketplace.json')),'Каталог отличается от проверенного выпуска')
+        requireThat(tree(plugin)===expected && !catalogChanges(dir,fresh,current.git).length,
+          'Каталог отличается от проверенного выпуска')
         requireThat(api.state().enabled,'Плагин был отключён')
         activated=true
         api.activate(true)
@@ -214,6 +240,7 @@ export async function apply(client, first, {api=clientFor(client),get=download,s
         requireThat(result.enabled && result.version===release.version && tree(result.cache)===expected,'Клиент не применил обновление')
       } catch(error) {
         try {
+          for(const name of migrated.reverse()) swap(join(dir,name),join(backup,'catalogs',name))
           if(changed) {
             const dest=current.git?dir:plugin
             swap(dest,saved)

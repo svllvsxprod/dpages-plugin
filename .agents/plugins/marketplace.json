@@ -1,6 +1,6 @@
 {
   "name": "dpages-team",
-  "interface": { "displayName": "Команда dpages" },
+  "interface": { "displayName": "Команда delsteg" },
   "plugins": [{
     "name": "dpages",
     "source": { "source": "local", "path": "./dpages" },

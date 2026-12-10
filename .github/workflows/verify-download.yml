@@ -1,0 +1,33 @@
+name: Verify public plugin downloads
+on: workflow_dispatch
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check server discovery and compare public downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          get() {
+            curl --proto '=https' --fail --silent --show-error --max-time 30 --retry 2 "$@"
+          }
+          get https://dpages.top/api/discovery | jq -e '.product == "delsteg" and .apiVersion == 1'
+          get https://dpages.top/downloads/dpages/latest.json > manifest
+          jq -e '.url == "https://dpages.top/downloads/dpages/dpages-plugin.zip"' manifest
+          hash=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' manifest)
+          get https://dpages.top/downloads/dpages/dpages-plugin.zip > site.zip
+          echo "$hash  site.zip" | sha256sum -c -
+          get -L https://github.com/svllvsxprod/dpages-plugin/releases/latest/download/dpages-plugin.zip > github.zip
+          cmp site.zip github.zip
+          unzip -tq site.zip
+          version=$(unzip -p site.zip dpages-plugin/dpages/package.json | jq -er .version)
+          jq -e --arg version "$version" '.version == $version' manifest
+      - name: Verify HTTP upgrade without sending credentials
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          redirect=$(curl --max-time 15 --retry 1 -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://dpages.top/connect)
+          [[ "$redirect" == '308 https://dpages.top/connect' || "$redirect" == '301 https://dpages.top/connect' ]]

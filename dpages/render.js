@@ -150,7 +150,7 @@ const inline = new Set(['strong', 'em', 'del', 'code', 'span', 'a']);
 function plain(tag, attrs, ...children) {
   return children.flat(Infinity).join('') + (inline.has(tag) ? '' : ' ');
 }
-function parse(source, members, h, found) {
+function parse(source, members, h, found, attachment) {
   const names = new Map(members.map(name => [name.toLowerCase(), name]));
   function withMentions(text) {
     const parts = [];
@@ -193,6 +193,8 @@ function parse(source, members, h, found) {
         }
         case 'link': case 'image': {
           const href = webAddress(t.href);
+          const embedded = mentions && attachment?.(t, href);
+          if (embedded) return embedded;
           if (!href) return t.raw;
           return h('a', { href, target: '_blank', rel: 'noopener noreferrer', title: href },
             t.tokens?.length ? children(t.tokens, false) : href);
@@ -213,4 +215,4 @@ function parse(source, members, h, found) {
 }
 
 
-return (ctx,text) => parse(text,ctx.members || [],ctx.h);})();
+return (ctx,text,attachment) => parse(text,ctx.members || [],ctx.h,undefined,attachment);})();

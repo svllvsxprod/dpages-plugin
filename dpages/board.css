@@ -141,3 +141,8 @@ button.brand{padding:0;border:0;background:none}
   .option-line>button{grid-column:2;grid-row:1}
   .order,.hide-description{grid-column:1/-1}
 }
+.child-card{position:relative;min-width:0;display:grid}
+.child-card .card{padding-right:52px}
+.child-card .parent-jump{position:absolute;top:8px;right:8px;width:35px;height:35px;padding:6px;display:grid;place-items:center;color:var(--accent)}
+
+.notice-row{display:grid;gap:5px;min-width:0}.notice-row .row button{min-height:33px;padding:6px 9px;font-size:13px}.notice-row .row:empty{display:none}

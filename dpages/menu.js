@@ -93,7 +93,7 @@ const select = (() => {
         list.append(option);
         return {option,value,name:fold(title)};
       });
-      document.body.append(panel);
+      (trigger.closest('dialog[open]') || document.body).append(panel);
       trigger.setAttribute('aria-expanded','true');
       trigger.setAttribute('aria-controls',id);
       const observer = new MutationObserver(()=>{

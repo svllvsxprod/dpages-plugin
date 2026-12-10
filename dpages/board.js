@@ -72,7 +72,10 @@ function taskCard(t,project,index,children){
   const faces=group('span','faces',...t.assignees.map(avatar));
   faces.title=t.assignees.join(', ')||'Без исполнителя';
   if(!t.assignees.length)faces.append(icon('user'));
-  meta.append(faces);card.append(meta);return card;
+  meta.append(faces);card.append(meta);
+  if(!parent)return card;
+  const jump=control('Открыть родительскую задачу №'+parent.number+' · '+parent.title,'up',()=>read(parent.id),'parent-jump');
+  return group('div','child-card',card,jump);
 }
 function show(data){
   board=data;detail=null;preferences??=loadPreferences();refreshBadge(data.unreadCount);

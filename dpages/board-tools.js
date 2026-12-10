@@ -128,13 +128,17 @@ async function openInbox(){
     items=more?[...items,...result.items]:result.items;
     before=result.nextBefore;unread=result.unreadCount;unreadMentions=result.unreadMentions||0;refreshBadge(unread);paint();
   }
-  async function open(item){
+  async function mark(item){
     if(!item.read){
       await call('tracker_mark_read',{ids:[item.id]});
-      item.read=true;refreshBadge(Math.max(0,--unread));paint();
+      item.read=true;if(item.mention)unreadMentions=Math.max(0,unreadMentions-1);
+      unread=Math.max(0,unread-1);refreshBadge(unread);paint();
     }
+  }
+  async function open(item,commentId=item.commentId){
+    await mark(item);
     box.close();
-    if(item.taskId)return leaveTask(()=>read(item.taskId,item.commentId));
+    if(item.taskId)return leaveTask(()=>read(item.taskId,commentId));
     return rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
   }
   function paint(){
@@ -149,6 +153,7 @@ async function openInbox(){
     const clear=btn('Отметить всё прочитанным',()=>run(async()=>{await call('tracker_mark_read',{all:true});await load()}));
     clear.disabled=!unread;
     body.replaceChildren(row(toggle,tab('Непрочитанные','unread'),control('Обновить уведомления','refresh',()=>run(()=>load()))),clear);
+    body.append(btn('Настроить push и Telegram в хабе',()=>run(()=>rpc('ui/open-link',{url:new URL('/?open=inbox',board.url).href}))));
     const visible=items;
     if(!visible.length)body.append(el('p',before?'На этой странице нет уведомлений по фильтру.':'Нет уведомлений'));
     for(const item of visible){
@@ -156,8 +161,18 @@ async function openInbox(){
       b.classList.toggle('unread',!item.read);
       const date=new Date(item.createdAt).toLocaleString('ru',{dateStyle:'short',timeStyle:'short'});
       b.append(el('small',(item.read?'':'Новое · ')+item.author+' · '+date),
-        el('b',(item.number?'№'+item.number+' · ':'')+item.title),el('span',item.text));
-      body.append(b);
+        el('b',(item.number?'№'+item.number+' · ':'Проект · ')+(item.title||item.projectTitle)),el('span',item.text));
+      const actions=row();
+      if(!item.read)actions.append(control('Отметить прочитанным · '+item.title,'check',()=>run(async()=>{
+        await mark(item);
+        if(mode==='unread')await load();
+      })));
+      if(item.taskId&&item.projectId)actions.append(btn(item.projectTitle||'К проекту',()=>run(async()=>{
+        await mark(item);box.close();
+        await rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
+      })));
+      if(item.commentId)actions.append(btn('К задаче',()=>run(()=>open(item,null))));
+      body.append(group('div','notice-row',b,actions));
     }
     if(before)body.append(btn('Показать ещё',()=>run(()=>load(true))));
   }

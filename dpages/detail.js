@@ -138,7 +138,7 @@ const { create, read, leaveTask } = (() => {
       values, validate, sync,
     };
   }
-  function richText(text) {
+  function richText(text, embed) {
     return renderMarkdown(
       {
         members: board.users,
@@ -154,20 +154,78 @@ const { create, read, leaveTask } = (() => {
           return node;
         },
       },
-      text,
+      text, embed,
     );
   }
-  function files(items, id) {
-    const box = el('div', null, 'dt-files');
-    if (items?.length)
-      for (const item of items) {
-        const link = action(item.name, 'external', () =>
-          rpc('ui/open-link', { url: board.url + '?task=' + encodeURIComponent(id) + '&view=full' }),
-        );
-        link.title = 'Открыть вложения в хабе';
-        box.append(link);
+  // Observe only mounted images. Never fetch URLs supplied in Markdown.
+  const visiblePictures = new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) {
+      visiblePictures.unobserve(entry.target);
+      entry.target.load();
+    }
+  }, { rootMargin: '160px' });
+  customElements.define('dp-picture', class extends HTMLElement {
+    connectedCallback() { if (!this.started) visiblePictures.observe(this); }
+    disconnectedCallback() { visiblePictures.unobserve(this); }
+    async load() {
+      if (this.started) return;
+      this.started = true;
+      try {
+        const result = await rpc('tools/call', { name: 'dpages_task_attachment_preview', arguments: this.file });
+        const source = result._meta?.image;
+        if (!/^data:image\/(png|jpeg|gif|webp|avif);base64,/.test(source)) throw Error();
+        const image = el('img');
+        image.alt = this.caption;
+        image.src = source;
+        await image.decode();
+        const expand = control('Увеличить ' + this.caption, 'external', () => {
+          const { box, body } = dialog(this.caption);
+          box.classList.add('dt-gallery');
+          body.append(image.cloneNode());
+          box.onclick = e => { if (e.target === box) box.close(); };
+        });
+        expand.replaceChildren(image);
+        this.replaceChildren(expand);
+      } catch {
+        // Keep the original attachment link below the text even in clients
+        // without support for app-only tools or large resource messages.
+        this.hidden = true;
       }
-    return box;
+    }
+  });
+  function taskBody(text, items, id) {
+    const attachments = items || [], shown = new Set(), links = el('div', null, 'dt-files');
+    const taskUrl = board.url + '?task=' + encodeURIComponent(id) + '&view=full';
+    const open = () => rpc('ui/open-link', { url: taskUrl });
+    const raster = file => /\.(png|jpe?g|gif|webp|avif)$/i.test(file.name) ||
+      /^image\/(png|jpeg|gif|webp|avif)$/i.test(file.mime || file.type);
+    const picture = file => {
+      shown.add(file.id);
+      const node = el('dp-picture', 'Загружаем изображение…');
+      node.caption = file.name;
+      node.file = { taskId: id, fileId: file.id };
+      return node;
+    };
+    const content = richText(text, (token, href) => {
+      const url = href && new URL(href);
+      if (url && url.origin !== new URL(board.url).origin) return;
+      const path = url ? url.pathname : token.href;
+      let file = attachments.find(f => '/api/tasks/' + encodeURIComponent(id) + '/attachments/' + encodeURIComponent(f.id) === path);
+      if (!file && !url && token.type === 'image') {
+        let name;
+        try { name = decodeURIComponent(path); } catch { return; }
+        const matches = attachments.filter(f => f.name === name);
+        if (matches.length === 1) file = matches[0];
+      }
+      if (file) return raster(file) ? picture(file) : btn(file.name, open);
+    });
+    const previews = attachments.filter(f => raster(f) && !shown.has(f.id)).map(picture);
+    for (const item of attachments) {
+      const link = action(item.name, 'external', open);
+      link.title = 'Открыть вложения в хабе';
+      links.append(link);
+    }
+    return [content, ...previews, links];
   }
   function checklist(initial) {
     const list = el('div', null, 'dt-steps'),
@@ -296,8 +354,7 @@ const { create, read, leaveTask } = (() => {
           );
         }
         content.append(
-          richText(c.text || ''),
-          files(c.attachments, id),
+          ...taskBody(c.text || '', c.attachments, id),
           btn('Ответить', () => respond(c), 'dt-quiet'),
         );
         const entry = group('div', 'dt-comment', avatar(c.author), content);
@@ -358,8 +415,7 @@ const { create, read, leaveTask } = (() => {
   function relations(current, warning) {
     const node = el('div', null, 'dt-relations');
     const parent = el('div', null, 'dt-parent');
-    const draft = input('Название подзадачи', '', 150);
-    let requestId = crypto.randomUUID();
+    const drafts = new Map();
     const label = (t) => '№' + t.number + ' ' + t.title;
     const open = (t, prefix = '') =>
       btn(prefix + label(t), () => leaveTask(() => read(t.id)), 'dt-jump');
@@ -376,35 +432,57 @@ const { create, read, leaveTask } = (() => {
       if (saved.id === current().id) Object.assign(current(), saved);
       paint();
     }
-    const add = action('Создать подзадачу', 'plus', async () => {
-      const title = draft.value.trim();
-      if (!title) throw Error('Введите название подзадачи.');
-      const t = current();
-      const saved = await locked(node, () =>
-        call('task_create', {
-          title, requestId, parentId: t.id, projectId: t.projectId || null,
+    function choose(child, candidates, attach) {
+      const title = child ? 'Добавить подзадачу' : 'Добавить связь';
+      const { box, body, run } = dialog(title);
+      const state = drafts.get(title) || { name: '', requestId: crypto.randomUUID() };
+      drafts.set(title, state);
+      const draft = input(child ? 'Название подзадачи' : 'Название задачи', state.name, 150);
+      draft.oninput = () => { state.name = draft.value; };
+      const submit = action('Создать и привязать', 'check', () => run(async () => {
+        const name = draft.value.trim();
+        if (!name) throw Error('Введите название задачи.');
+        const t = current();
+        const saved = await locked(body, () => call('task_create', {
+          title: name, requestId: state.requestId, projectId: t.projectId || null,
+          ...(child ? { parentId: t.id } : { relatedIds: [t.id] }),
           status: t.status === 'backlog' ? 'backlog' : 'todo',
-        }),
-      );
-      remember(saved);
-      requestId = crypto.randomUUID();
-      draft.value = '';
-      paint();
-      focusField(draft);
-    });
-    draft.onkeydown = (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        add.click();
-      }
-    };
+        }));
+        remember(saved);
+        drafts.delete(title);
+        box.close();
+        paint();
+      }), 'primary');
+      draft.onkeydown = e => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          submit.click();
+        }
+      };
+      const form = group('div', 'dialog-content', field('Название', draft), submit);
+      form.hidden = !state.name;
+      const create = action('Создать новую', 'plus', () => {
+        form.hidden = false;
+        focusField(draft);
+      });
+      body.append(create, form, candidates.length
+        ? picker('Существующая задача', 'Привязать', candidates, x => run(async () => {
+            await attach(x);
+            box.close();
+          }), false)
+        : el('p', 'Нет подходящих задач для привязки.'));
+      box.onclick = e => {
+        const r = box.getBoundingClientRect();
+        if (e.target === box && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) box.close();
+      };
+    }
     const pending = new Map();
-    function picker(name, submit, options, apply) {
-      const menu = select(name, [['', 'Выберите задачу'], ...options.map((t) => [t.id, label(t)])], pending.get(name) || '', { searchable: true });
+    function picker(name, submit, options, apply, retain = true) {
+      const menu = select(name, [['', 'Выберите задачу'], ...options.map((t) => [t.id, label(t)])], retain && pending.get(name) || '', { searchable: true });
       const button = btn(submit, () => apply(options.find((t) => t.id === menu.value)));
       menu.disabled = !options.length;
       menu.onchange = () => {
-        pending.set(name, menu.value);
+        if (retain) pending.set(name, menu.value);
         button.disabled = !menu.value;
       };
       menu.onchange();
@@ -433,10 +511,9 @@ const { create, read, leaveTask } = (() => {
         group('div', 'dt-heading', el('h3', 'Подзадачи'), el('span', done + ' из ' + children.length, 'dt-count')),
         progress,
         ...children.map((x) => item(x, remove('Отвязать №' + x.number, () => change(x, { parentId: null })))),
-        group('div', 'dt-choose', field('Новая подзадача', draft), add),
+        action('Добавить подзадачу', 'plus', () => choose(true, candidates, x => change(x, { parentId: t.id }))),
       );
-      if (candidates.length) childBox.append(picker('Связать с задачей', 'Привязать', candidates,
-        (x) => change(x, { parentId: t.id })));
+
 
       const depends = ids(t, 'dependsOn'), related = ids(t, 'relatedIds');
       const blockers = all.filter((x) => depends.includes(x.id));
@@ -475,14 +552,59 @@ const { create, read, leaveTask } = (() => {
           all.filter((x) => !upstream.has(x.id) && !blocked.includes(x)),
           (x) => change(x, { dependsOn: [...ids(x, 'dependsOn'), t.id] })),
         ...blocked.map((x) => edge(x, x, 'dependsOn')),
-        picker('Связанные задачи', 'Связать', all.filter((x) => x.id !== t.id && !peers.includes(x)),
-          (x) => change(t, { relatedIds: [...related, x.id] })),
+        el('h3', 'Связанные задачи'),
+        action('Добавить связь', 'plus', () => choose(false, all.filter(x => x.id !== t.id && !peers.includes(x)),
+          x => change(t, { relatedIds: [...related, x.id] }))),
         ...peers.map((x) => edge(x, related.includes(x.id) ? t : x, 'relatedIds')),
       );
       node.replaceChildren(childBox, links);
     }
     paint();
-    return { node, parent, paint, dirty: () => !!draft.value.trim() };
+    return { node, parent, paint, dirty: () => [...drafts.values()].some(d => d.name.trim()) };
+  }
+  function history(id) {
+    const list = el('div', null, 'dialog-content');
+    const section = group('details', 'dt-block dt-history', el('summary', 'История описания'), list);
+    let request = 0;
+    section.ontoggle = async () => {
+      const seq = ++request;
+      if (!section.open) return;
+      list.replaceChildren('Загружаем историю…');
+      try {
+        const { activity } = await call('task_get', { id });
+        if (seq !== request) return;
+        const changes = activity.filter(event => event.hasDescriptionChange).reverse();
+        list.replaceChildren(...changes.map(event => {
+          const label = event.author + ' · ' + new Date(event.createdAt).toLocaleString('ru-RU');
+          const body = el('div', null, 'dialog-content');
+          const entry = group('details', '', el('summary', label), body);
+          let loading = false;
+          entry.ontoggle = async () => {
+            if (!entry.open || loading) return;
+            loading = true;
+            body.replaceChildren('Загружаем изменения…');
+            try {
+              const { before, after } = await call('task_description_change', { taskId: id, activityId: event.id });
+              const diff = el('div', null, 'dt-source');
+              for (const { kind, text } of descriptionDiff(before, after))
+                diff.append(kind === 'same' ? text : el(kind, text));
+              const version = (name, text) => group('details', '', el('summary', name),
+                el('div', text || 'Описание пустое', 'dt-source'));
+              body.replaceChildren(group('div', 'row', el('del', 'Удалено'), el('ins', 'Добавлено')),
+                diff, version('Было', before), version('Стало', after));
+            } catch (e) {
+              loading = false;
+              body.replaceChildren(e.message);
+            }
+          };
+          return entry;
+        }));
+        if (!changes.length) list.append('Сохранённых версий пока нет.');
+      } catch (e) {
+        if (seq === request) list.replaceChildren(e.message);
+      }
+    };
+    return section;
   }
   function render(task, activity = [], commentId) {
     if (task) remember(task);
@@ -521,6 +643,7 @@ const { create, read, leaveTask } = (() => {
     project.onchange = projectWatchers;
     projectWatchers();
     const thread = task ? discussion(task.id, activity) : null;
+    const versions = task ? history(task.id) : null;
     const view = el('div', null, 'dt-summary');
     const editor = group('div', 'dt-editor', field('Описание · Markdown', desc));
     const heading = el('h2');
@@ -573,8 +696,7 @@ const { create, read, leaveTask } = (() => {
     function summary() {
       if (!task) return;
       view.replaceChildren(
-        richText(task.description || ''),
-        files(task.attachments, task.id),
+        ...taskBody(task.description || '', task.attachments, task.id),
         action('Изменить текст', 'edit', () => edit(true), 'dt-quiet'),
       );
     }
@@ -630,6 +752,7 @@ const { create, read, leaveTask } = (() => {
           followStage(task.status);
           remember(task);
           links.paint();
+          if ('description' in patch && versions.open) versions.ontoggle();
           checks.sync(task.checklist);
           title.value = task.title;
           desc.value = task.description || '';
@@ -687,7 +810,7 @@ const { create, read, leaveTask } = (() => {
       top.after(links.parent);
       page.append(links.node);
     }
-    if (thread) page.append(thread.node);
+    if (thread) page.append(thread.node, versions);
     main.replaceChildren(page);
     if(!task)focusField(title);
     window.scrollTo(0, 0);
@@ -696,6 +819,7 @@ const { create, read, leaveTask } = (() => {
         .find((item) => item.dataset.commentId === String(commentId));
       if (target) {
         target.classList.add('dt-highlight');
+        setTimeout(() => target.classList.remove('dt-highlight'), 4500);
         target.scrollIntoView({ block: 'center' });
         focusField(target);
       } else {

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, extname } from 'node:path';
+import { rasterType } from './shared/raster.js';
 
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const string = (description, extra = {}) => ({ type: 'string', description, ...extra });
@@ -32,7 +33,8 @@ const projectFields = {
     { minLength: 1 }
   ),
 };
-const markdown = string('Markdown, including links, tables, code and @username mentions.', { maxLength: 32000 });
+export const writing = 'Submit implemented work for review (status review). Set done only on explicit request. Record changes for review or discussion in a contextual comment. Preserve the original description unless explicitly asked to edit it. Read the existing task and discussion first. Write for teammates without this chat. Describe remaining work explicitly. Never copy chat item numbers as task references. Verify linked tasks and use their titles and returned URLs.';
+const markdown = string('Markdown, including links, tables, code and @username mentions. ' + writing, { maxLength: 32000 });
 const attachments = {
   type: 'array',
   maxItems: 8,
@@ -331,7 +333,7 @@ export const tools = [
   ),
   tool(
     'task_get',
-    'Read a task, checklist, attachments, comments, replies, revisions and activity. Supply exactly one of id or number. For long discussions use activityOffset and activityLimit.',
+    'Read a task, checklist, attachments, comments, replies, revisions and activity. Supply exactly one of id or number. For long discussions use activityOffset and activityLimit. Where hasDescriptionChange is true, use task_description_change for the exact edit.',
     {
       id,
       number: integer,
@@ -360,8 +362,16 @@ export const tools = [
     'read'
   ),
   tool(
+    'task_description_change',
+    'Read the exact Markdown before and after a description edit. Use an activity ID marked hasDescriptionChange by task_get. Older events may have only a summary.',
+    { taskId: id, activityId: integer },
+    ['taskId', 'activityId'],
+    ({ taskId, activityId }, ctx) => ctx.api(taskPath(taskId) + '/activity/' + activityId + '/description'),
+    'read'
+  ),
+  tool(
     'task_create',
-    'Create a task. Supply requestId for safe retries.',
+    'Create a task. Supply requestId for safe retries. ' + writing,
     { ...taskFields, requestId },
     ['title'],
     async (a, ctx) => ctx.api('/api/tasks', { method: 'POST', body: await trackerBody(ctx, a) }),
@@ -369,7 +379,7 @@ export const tools = [
   ),
   tool(
     'task_update',
-    'Edit selected task fields, move between stages, assign people, edit or reorder checklist items and manage attachments.',
+    'Edit selected task fields, move between stages, assign people, edit or reorder checklist items and manage attachments. ' + writing,
     { id, revision, ...taskFields },
     ['id', 'revision'],
     async (a, ctx) => ctx.api(taskPath(a.id), { method: 'PUT', body: await trackerBody(ctx, a) })
@@ -381,6 +391,23 @@ export const tools = [
     ['id', 'revision'],
     remove('/api/tasks')
   ),
+  {
+    ...tool(
+      'task_attachment_preview',
+      'Display an authenticated raster attachment inside the dpages workspace.',
+      { taskId: id, fileId: id },
+      ['taskId', 'fileId'],
+      async ({ taskId, fileId }, ctx) => {
+        const bytes = await ctx.api(taskPath(taskId) + '/attachments/' + fileId + '?preview=1', { binary: true });
+        const mime = rasterType(bytes);
+        if (!mime) throw Error('Предпросмотр недоступен.');
+        // Only the embedded app receives the image bytes. Keep them out of model content.
+        return { content: [], _meta: { image: 'data:' + mime + ';base64,' + bytes.toString('base64') } };
+      },
+      'read'
+    ),
+    _meta: { ui: { visibility: ['app'] } },
+  },
   tool(
     'task_attachment_download',
     'Save a task or comment attachment to a new local file.',
@@ -391,7 +418,7 @@ export const tools = [
   ),
   tool(
     'comment_create',
-    'Post a task comment or reply. Use empty text for attachments only. Supply requestId for safe retries.',
+    'Post a task comment or reply. Use empty text for attachments only. Supply requestId for safe retries. ' + writing,
     {
       taskId: id,
       text: markdown,
@@ -405,7 +432,7 @@ export const tools = [
   ),
   tool(
     'comment_update',
-    'Edit your comment. Supply the complete text, even when only changing attachments.',
+    'Edit your comment. Supply the complete text, even when only changing attachments. ' + writing,
     { ...commentKey, text: markdown, attachments },
     ['taskId', 'id', 'revision', 'text'],
     async (a, ctx) => ctx.api(comments(a.taskId) + '/' + a.id, { method: 'PUT', body: await trackerBody(ctx, a) })

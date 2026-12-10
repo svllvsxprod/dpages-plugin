@@ -53,7 +53,7 @@ export async function command(action) {
     const input = (await prompt('Адрес доверенного сервера HTTPS [' + origin + ']', false)).trim();
     const next = await selectServer(input || origin);
     verified = true;
-    console.log('Сервер Delsteg проверен · ' + next);
+    console.log('Сервер delsteg проверен · ' + next);
     if (next !== origin) console.log('Перезапустите Codex или Claude и заново откройте доску.');
     if (action === 'server') {
       console.log('Для входа выполните ' + cli('login'));

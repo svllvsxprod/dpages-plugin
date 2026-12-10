@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Delsteg · Задачи</title>
+<title>delsteg · Задачи</title>
 <style>/*fonts*//*styles*/</style></head>
 <body>
 <header class="top"><button class="brand" aria-label="Разделы хаба" aria-haspopup="dialog" title="Разделы хаба"><img width="32" height="32" src="__LOGO__" alt="">__WORDMARK__</button>
@@ -38,7 +38,7 @@ function rpc(method,params={}){
 }
 function error(e){
   if(!board)main.replaceChildren(group('section','no-results',icon('refresh'),el('b','Не удалось открыть доску'),
-    el('span','Проверьте подключение и вход в Delsteg.'),btn('Попробовать снова',reload,'primary')));
+    el('span','Проверьте подключение и вход в delsteg.'),btn('Попробовать снова',reload,'primary')));
   $('#error').textContent=e.message;
 }
 async function act(fn){
@@ -72,7 +72,7 @@ $('.brand').onclick=()=>{
   const panel=el('dialog',null,'hub-links');
   panel.setAttribute('aria-label','Разделы хаба');
   panel.append(group('div','heading',el('h2','Разделы хаба'),control('Закрыть','close',()=>panel.close())),
-    el('p','Открыть раздел на сайте Delsteg. В чате можно управлять каждым разделом через плагин.'));
+    el('p','Открыть раздел на сайте delsteg. В чате можно управлять каждым разделом через плагин.'));
   for(const [route,title] of Object.entries({projects:'Проекты',tracker:'Трекер',clients:'Кабинеты заказчиков',finance:'Финансы',documents:'Документы',notes:'Заметки',vault:'Доступы',infrastructure:'Инфраструктура'})){
     const link=btn(title,()=>{panel.close();return rpc('ui/open-link',{url:new URL('#'+route,board.url).href})});
     link.append(icon('external'));panel.append(link);
@@ -95,7 +95,7 @@ addEventListener('message',e=>{
   if(m.method==='ui/notifications/host-context-changed')applyTheme(m.params);
   if(m.method==='ui/resource-teardown')post({id:m.id,result:{}});
 });
-rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.7.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.7.1'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
   applyTheme(result.hostContext);
   post({method:'ui/notifications/initialized',params:{}});
   new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);

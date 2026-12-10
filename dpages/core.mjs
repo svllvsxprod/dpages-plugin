@@ -58,10 +58,10 @@ export async function discover(value, get = fetch) {
     });
   } catch { throw new Error('Проверьте адрес, сертификат и доступность ' + target); }
   if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || ''))
-    throw new Error('Сервер не подтвердил поддержку Delsteg.');
+    throw new Error('Сервер не подтвердил поддержку delsteg.');
   const data = await response.json().catch(() => null);
   if (data?.product !== 'delsteg' || data.apiVersion !== 1)
-    throw new Error('Несовместимый сервер или версия API Delsteg.');
+    throw new Error('Несовместимый сервер или версия API delsteg.');
   return target;
 }
 export async function selectServer(value) {
@@ -203,7 +203,7 @@ export async function save(input, bytes) {
 
 export function loginRequired() {
   return new Error(
-    'Войдите в Delsteg в локальном терминале командой ' + cli('login') + '. Пароль и код вводите только там.',
+    'Войдите в delsteg в локальном терминале командой ' + cli('login') + '. Пароль и код вводите только там.',
   );
 }
 

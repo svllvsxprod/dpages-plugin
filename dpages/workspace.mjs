@@ -4,8 +4,8 @@ const icon = readFileSync(new URL('./assets/sidebar.png', import.meta.url)).toSt
 export const icons = [{src:'data:image/png;base64,'+icon,mimeType:'image/png',sizes:['48x48']}];
 const uri = 'ui://dpages/workspace.html';
 export const tools = [{
-  name:'dpages_workspace',title:'Delsteg',icons,
-  description:'Open the interactive Delsteg project and task board. Use the individual tools for detailed queries and changes.',
+  name:'dpages_workspace',title:'delsteg',icons,
+  description:'Open the interactive delsteg project and task board. Use the individual tools for detailed queries and changes.',
   inputSchema:{type:'object',properties:{},additionalProperties:false},
   annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true},
   _meta:{
@@ -21,7 +21,7 @@ export const tools = [{
     const url = ctx.origin + '/#tracker';
     const backlog = tasks.filter(t=>t.status==='backlog').length;
     const open = tasks.filter(t=>t.status!=='done'&&t.status!=='backlog').length;
-    return {content:[{type:'text',text:'Delsteg · '+projects.length+' проектов · '+open+' открытых задач · в бэклоге '+backlog+'. '+url}],
+    return {content:[{type:'text',text:'delsteg · '+projects.length+' проектов · '+open+' открытых задач · в бэклоге '+backlog+'. '+url}],
       structuredContent:{url,projects:projects.length,open,backlog,unreadCount,total:tasks.length},
       _meta:{board:{projects,tasks,tags:data.tags??[],unreadCount,url,user:ctx.session.user,users:ctx.session.users}}};
   }

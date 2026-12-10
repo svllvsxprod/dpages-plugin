@@ -1,7 +1,7 @@
 {
   "name": "dpages",
-  "version": "1.7.0",
-  "description": "Управление рабочим пространством Delsteg от имени участника команды.",
+  "version": "1.7.1",
+  "description": "Управление рабочим пространством delsteg от имени участника команды.",
   "author": {
     "name": "dpages"
   },
@@ -18,9 +18,9 @@
   "mcpServers": "./.mcp.codex.json",
   "requires_local_executor": true,
   "interface": {
-    "displayName": "Delsteg",
+    "displayName": "delsteg",
     "shortDescription": "Проекты, задачи и финансы вашей команды",
-    "longDescription": "Откройте доску, назначьте исполнителей, приложите макет или ответьте коллеге прямо из чата. Работайте с документами, расчётами и кабинетами заказчиков с правами своего аккаунта Delsteg.",
+    "longDescription": "Откройте доску, назначьте исполнителей, приложите макет или ответьте коллеге прямо из чата. Работайте с документами, расчётами и кабинетами заказчиков с правами своего аккаунта delsteg.",
     "developerName": "dpages",
     "category": "Productivity",
     "capabilities": [
@@ -29,7 +29,7 @@
     ],
     "websiteURL": "https://dpages.top",
     "defaultPrompt": [
-      "Открой мою доску задач в Delsteg",
+      "Открой мою доску задач в delsteg",
       "Что требует моего ответа и какие сроки близко?",
       "Подготовь сводку по проекту для заказчика"
     ],

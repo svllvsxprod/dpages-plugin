@@ -134,7 +134,7 @@ button.brand{padding:0;border:0;background:none}
 
 .notice-row{display:grid;gap:5px;min-width:0}.notice-row .row button{min-height:33px;padding:6px 9px;font-size:13px}.notice-row .row:empty{display:none}
 
-/* Delsteg workspace. The host controls the default palette, and a pinned
+/* delsteg workspace. The host controls the default palette, and a pinned
    choice applies to every surface in this frame, including native fields. */
 :root {
   --brand:#ff6036;--brand-ink:#201916;

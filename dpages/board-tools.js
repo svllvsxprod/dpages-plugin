@@ -1,16 +1,17 @@
 // Display preferences can survive a frame reload when the host permits storage.
+const displayKey=()=>{const host=new URL(board.url).origin;return 'dpages.display.'+(host==='https://dpages.top'?'':host+'.')+board.user};
 let preferences,activeTags=[],tagMode="any",favoritesOnly=false;
 function loadPreferences(){
   const defaults={sort:'created',direction:'desc',hide:false};
   try{
-    const saved=JSON.parse(localStorage.getItem('dpages.display.'+board.user));
+    const saved=JSON.parse(localStorage.getItem(displayKey()));
     if(saved&&['created','deadline'].includes(saved.sort)&&['asc','desc'].includes(saved.direction))
       return {sort:saved.sort,direction:saved.direction,hide:saved.hide===true};
   }catch{}
   return defaults;
 }
 function savePreferences(){
-  try{localStorage.setItem('dpages.display.'+board.user,JSON.stringify(preferences))}catch{}
+  try{localStorage.setItem(displayKey(),JSON.stringify(preferences))}catch{}
 }
 function compareTasks(a,b){
   const sign=preferences.direction==='asc'?1:-1;

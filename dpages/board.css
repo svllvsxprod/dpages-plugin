@@ -1,9 +1,9 @@
 :root{
-  color-scheme:light dark;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
-  --bg:light-dark(#faf9fc,#111218);--surface:light-dark(#fff,#202128);
-  --text:light-dark(#24212d,#f5f3fa);--muted:light-dark(#696575,#b0adbd);
-  --line:light-dark(#dedce6,#393a45);--soft:light-dark(#f0eff5,#191a21);
-  --accent:light-dark(#6442aa,#c2a8ff);--tint:light-dark(#eee7ff,#38304e);
+  color-scheme:light dark;font:14px/1.45 Onest,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --bg:light-dark(#f6f5f3,#101114);--surface:light-dark(#fff,#1a1c20);
+  --text:light-dark(#211f1e,#f5f6fa);--muted:light-dark(#635e59,#b1b6bf);
+  --line:light-dark(#d7d4cf,#30333a);--soft:light-dark(#eeedea,#141519);
+  --accent:light-dark(#b63716,#ff936e);--tint:light-dark(#fbe5dc,#462c24);
   --shadow:0 12px 40px #110c2426,0 2px 8px #110c241a;
   background:var(--bg);color:var(--text);accent-color:var(--accent);
 }
@@ -14,7 +14,7 @@ button{display:inline-flex;align-items:center;justify-content:center;gap:7px;cur
 button:disabled{cursor:default;opacity:.6}
 button:not(:disabled):hover{border-color:var(--accent)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-button.primary{background:light-dark(#6846ad,#c4abff);color:light-dark(white,#211632);border-color:transparent;font-weight:650}
+button.primary{background:#ff6036;color:#201916;border-color:transparent;font-weight:650}
 button.primary:hover{filter:brightness(1.06)}
 svg{flex:none}textarea{resize:vertical}h1,h2,p{margin:0}small{color:var(--muted)}
 .row,.top,.brand,#user,.heading,.switches,.scope,.views,.card-top,.card-meta,.faces,.card-meta>span{display:flex;align-items:center;gap:8px}
@@ -22,6 +22,8 @@ svg{flex:none}textarea{resize:vertical}h1,h2,p{margin:0}small{color:var(--muted)
 .top{min-height:66px;border-bottom:1px solid var(--line);gap:9px}
 .brand{font-size:25px;font-weight:780;letter-spacing:-1.6px;line-height:1;gap:8px}
 .brand img{border-radius:9px}
+.brand svg[role=img]{display:block;width:clamp(77px,17vw,110px);height:auto;color:var(--text)}
+h1,h2,h3,.card strong{font-family:Manrope,Onest,system-ui,sans-serif}
 #user{margin-left:auto;color:var(--muted);font-size:13px;font-weight:550;min-width:0;padding-right:5px}
 #user>span:last-child,.project-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #refresh,#open{min-height:34px;padding:7px 9px;font-size:13px}
@@ -106,7 +108,7 @@ button.brand{padding:0;border:0;background:none}
 .hub-links h2{font-size:18px}.hub-links p{margin:10px 0;color:var(--muted);font-size:13px}
 .hub-links>button{width:100%;border:0;text-align:left;padding-inline:8px}
 .hub-links>button:hover{background:var(--tint)}.hub-links>button svg{color:var(--muted);width:15px}
-@media(max-width:290px){.brand svg{display:none}}
+@media(max-width:290px){.brand svg:not([role=img]){display:none}.brand svg[role=img]{width:62px}}
 
 .card-summary{display:grid;min-width:0;gap:6px}
 .card-description{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted);font-size:13px;font-weight:400}

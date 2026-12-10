@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { context, request, store, stored, origin, prepareFiles, cli } from './core.mjs';
+import { spawnSync } from 'node:child_process';
+import { discover, selectServer, selectedOrigin, context, request, store, stored, origin, prepareFiles, cli } from './core.mjs';
 import { lock, serveKey } from './key-session.mjs';
 import { createVault, unwrapVaultBytes } from './shared/vault-crypto.js';
 
@@ -46,8 +47,28 @@ export async function command(action) {
     });
     return;
   }
+  let verified = false;
+  if (action === 'server' || (action === 'login' && !selectedOrigin())) {
+    if (process.env.DPAGES_ORIGIN) throw new Error('Измените DPAGES_ORIGIN в настройках клиента.');
+    const input = (await prompt('Адрес доверенного сервера HTTPS [' + origin + ']', false)).trim();
+    const next = await selectServer(input || origin);
+    verified = true;
+    console.log('Сервер Delsteg проверен · ' + next);
+    if (next !== origin) console.log('Перезапустите Codex или Claude и заново откройте доску.');
+    if (action === 'server') {
+      console.log('Для входа выполните ' + cli('login'));
+      return;
+    }
+    if (next !== origin) {
+      const child = spawnSync(process.execPath, [process.argv[1], 'login'], {stdio:'inherit'});
+      if (child.error) throw child.error;
+      process.exitCode = child.status ?? 1;
+      return;
+    }
+  }
   const saved = await stored('session');
   if (action === 'login') {
+    if (!verified) await discover(origin);
     const dir = await prepareFiles();
     console.log('Вход в ' + origin);
     const info = await request('/api/session');
@@ -80,7 +101,7 @@ export async function command(action) {
   }
   if (!['status', 'unlock', 'setup-vault'].includes(action)) {
     console.log(
-      'node server.mjs [check-pq | login | status | logout | setup-vault | unlock | lock]\nБез аргументов запускается сервер MCP через stdio.',
+      'node server.mjs [check-pq | server | login | status | logout | setup-vault | unlock | lock]\nБез аргументов запускается сервер MCP через stdio.',
     );
     if (!['help', '--help', '-h'].includes(action)) process.exitCode = 1;
     return;

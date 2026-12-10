@@ -1,13 +1,15 @@
 import tls from 'node:tls';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, lstatSync, readFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { requestKey } from './key-session.mjs';
+import { lock, requestKey } from './key-session.mjs';
 
 export function normalizeOrigin(value) {
+  if (typeof value !== 'string' || !/^https?:\/\/[^\s\\/?#@]+\/?$/i.test(value))
+    throw new Error('Введите адрес сервера без пути, логина и параметров.');
   const url = new URL(value);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (
@@ -23,7 +25,61 @@ export function normalizeOrigin(value) {
   return url.origin;
 }
 
-export const origin = normalizeOrigin(process.env.DPAGES_ORIGIN || 'https://dpages.top');
+const home = join(homedir(), '.dpages');
+const profile = join(home, 'server.json');
+const standard = 'https://dpages.top';
+function selectedProfile() {
+  if (process.env.DPAGES_ORIGIN) return {origin:normalizeOrigin(process.env.DPAGES_ORIGIN)};
+  let info;
+  try { info = lstatSync(profile); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (!info.isFile() || (process.getuid && (info.uid !== process.getuid() || info.mode & 0o077)))
+    throw new Error('Проверьте права доступа к ' + profile);
+  const {origin:value, generation} = JSON.parse(readFileSync(profile, 'utf8'));
+  const selected = normalizeOrigin(value);
+  if (!selected.startsWith('https:')) throw new Error('Для сохранённого адреса нужен HTTPS.');
+  return {origin:selected,generation};
+}
+export function selectedOrigin() {return selectedProfile()?.origin}
+const initialProfile=selectedProfile();
+export const origin = initialProfile?.origin || standard;
+// Each MCP process is pinned to one origin. Never reuse old board actions after switching.
+function activeOrigin() {
+  const active=selectedProfile();
+  if ((active?.origin || standard) !== origin || active?.generation !== initialProfile?.generation)
+    throw new Error('Сервер изменился. Перезапустите клиент и заново откройте доску.');
+}
+export async function discover(value, get = fetch) {
+  const target = normalizeOrigin(value);
+  let response;
+  try {
+    response = await get(target + '/api/discovery', {
+      redirect:'error', credentials:'omit', cache:'no-store', signal:AbortSignal.timeout(12000),
+    });
+  } catch { throw new Error('Проверьте адрес, сертификат и доступность ' + target); }
+  if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || ''))
+    throw new Error('Сервер не подтвердил поддержку Delsteg.');
+  const data = await response.json().catch(() => null);
+  if (data?.product !== 'delsteg' || data.apiVersion !== 1)
+    throw new Error('Несовместимый сервер или версия API Delsteg.');
+  return target;
+}
+export async function selectServer(value) {
+  if (process.env.DPAGES_ORIGIN) throw new Error('Адрес задан через DPAGES_ORIGIN. Измените его в настройках клиента.');
+  const target = normalizeOrigin(value);
+  if (!target.startsWith('https:')) throw new Error('Для сохранённого адреса нужен HTTPS.');
+  await discover(target);
+  await privateDirectory(home);
+  activeOrigin();
+  if (target !== origin) await lock((await stored('session'))?.token);
+  const generation=target===origin?initialProfile?.generation:randomUUID();
+  const tmp = profile + '.' + randomUUID();
+  try {
+    await writeFile(tmp, JSON.stringify({origin:target,generation}), {mode:0o600,flag:'wx'});
+    await rename(tmp,profile);
+  } finally { await rm(tmp,{force:true}); }
+  return target;
+}
 // This standalone Node process owns its TLS defaults, including fetch's HTTPS sockets.
 // Strict mode must fail closed before sending even the login request.
 if (process.env.DPAGES_REQUIRE_PQ === '1') {
@@ -33,9 +89,10 @@ if (process.env.DPAGES_REQUIRE_PQ === '1') {
   try { tls.createSecureContext(); }
   catch { throw new Error('Для ML-KEM обновите Node.js до версии с OpenSSL 3.5 или новее.'); }
 }
-const home = join(homedir(), '.dpages');
-const accountDir = join(home, createHash('sha256').update(origin).digest('hex').slice(0, 16));
-export const filesDir = process.env.DPAGES_FILES_DIR || join(homedir(), 'dpages-files');
+const accountId = createHash('sha256').update(origin).digest('hex').slice(0, 16);
+const accountDir = join(home, accountId);
+export const filesDir = process.env.DPAGES_FILES_DIR || (origin === standard
+  ? join(homedir(), 'dpages-files') : join(homedir(), 'delsteg-files',accountId));
 if (!isAbsolute(filesDir)) throw new Error('Укажите абсолютный путь DPAGES_FILES_DIR.');
 const cookieName = origin.startsWith('https:') ? '__Host-hub_session' : 'hub_local_session';
 export function cli(command) {
@@ -146,11 +203,12 @@ export async function save(input, bytes) {
 
 export function loginRequired() {
   return new Error(
-    'Войдите в dpages в локальном терминале командой ' + cli('login') + '. Пароль и код вводите только там.',
+    'Войдите в Delsteg в локальном терминале командой ' + cli('login') + '. Пароль и код вводите только там.',
   );
 }
 
 export async function request(path, token, { method = 'GET', body, binary = false, signal } = {}) {
+  activeOrigin();
   const url = new URL(path, origin);
   if (url.origin !== origin || !url.pathname.startsWith('/api/') || url.username || url.password) {
     throw new Error('Ожидается адрес API текущего хаба.');
@@ -189,6 +247,7 @@ export async function request(path, token, { method = 'GET', body, binary = fals
 }
 
 export async function context(signal) {
+  activeOrigin();
   const saved = await stored('session');
   if (!saved || !/^[a-f0-9]{64}$/.test(saved.token)) throw loginRequired();
   const api = (path, options) => request(path, saved.token, { ...options, signal });
@@ -204,5 +263,5 @@ export async function context(signal) {
       );
     return key;
   };
-  return { origin, filesDir, api, upload, save, session: { user, users }, vaultKey };
+  return { origin, filesDir, api, upload:(...args)=>{activeOrigin();return upload(...args)}, save:(...args)=>{activeOrigin();return save(...args)}, session: { user, users }, vaultKey };
 }

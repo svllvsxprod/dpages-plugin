@@ -7,7 +7,14 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
 const self = fileURLToPath(import.meta.url)
-const base = 'https://dpages.top/downloads/dpages/'
+// A login server must never silently become a trusted source of executable updates.
+export function updateBase(value = 'https://dpages.top') {
+  requireThat(/^https:\/\/[^\s\\/?#@]+\/?$/i.test(value), 'Укажите доверенный HTTPS-адрес DPAGES_UPDATE_ORIGIN без пути')
+  return new URL(value).origin + '/downloads/dpages/'
+}
+const base = updateBase(process.env.DPAGES_UPDATE_ORIGIN)
+const canonicalZip = updateBase() + 'dpages-plugin.zip'
+function expectedURL(url) { return url===zip || url===canonicalZip }
 const zip = base + 'dpages-plugin.zip'
 const market = 'dpages-team', id = 'dpages@' + market
 const home = homedir(), root = join(home, '.dpages-updates')
@@ -38,7 +45,7 @@ export function compare(a,b) {
 }
 async function download(url, limit) {
   const response = await fetch(url, {redirect:'error', signal:AbortSignal.timeout(45000), cache:'no-store'})
-  requireThat(response.ok, 'dpages.top HTTP ' + response.status)
+  requireThat(response.ok, new URL(url).host + ' HTTP ' + response.status)
   let size = 0
   const chunks = []
   for await (const chunk of response.body) {
@@ -49,7 +56,7 @@ async function download(url, limit) {
   return Buffer.concat(chunks)
 }
 export function unpack(tmp, release, bytes) {
-  requireThat(release.url === zip && digest(bytes) === release.sha256, 'Адрес или SHA-256 архива не совпадает')
+  requireThat(expectedURL(release.url) && digest(bytes) === release.sha256, 'Адрес или SHA-256 архива не совпадает')
   const file = join(tmp, 'release.zip')
   write(file,bytes)
   // Read each entry as data. No archive permissions, symlinks or paths reach an extractor.
@@ -142,7 +149,7 @@ export async function apply(client, first, {api=clientFor(client),get=download,s
   requireThat(!first || !current.dir,'Каталог уже подключён. Для обновления выполните check.')
   const release=JSON.parse(await get(base+'latest.json',16384))
   parts(release.version)
-  requireThat(release.url===zip && /^[a-f0-9]{64}$/.test(release.sha256),'Некорректный выпуск')
+  requireThat(expectedURL(release.url) && /^[a-f0-9]{64}$/.test(release.sha256),'Некорректный выпуск')
   if (current.version && compare(release.version,current.version)<=0)
     return 'Установлена '+current.version+', более новой версии нет.'
   const tmp=fs.mkdtempSync(join(store,'stage-'))
@@ -230,6 +237,7 @@ function schedule(client,enable) {
     requireThat(clientFor(client).state().enabled,'Сначала установите и включите плагин')
     const node=binary('node')
     const env={PATH:[dirname(node),dirname(binary(client)),'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin'].join(':')}
+    env.DPAGES_UPDATE_ORIGIN=new URL(base).origin
     for(const key of ['CODEX_HOME','CLAUDE_CONFIG_DIR']) if(process.env[key]) env[key]=resolve(process.env[key])
     write(script,fs.readFileSync(self))
     write(plist,'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'+
@@ -257,7 +265,7 @@ async function main() {
   mkdir(root)
   if(action==='status') {
     const current=clientFor(client).state()
-    return JSON.stringify({version:current.version,enabled:current.enabled,source:current.dir,scheduled:loaded(client),log:join(root,client,'update.log')})
+    return JSON.stringify({updateOrigin:new URL(base).origin,version:current.version,enabled:current.enabled,source:current.dir,scheduled:loaded(client),log:join(root,client,'update.log')})
   }
   if(['enable','disable'].includes(action)) return schedule(client,action==='enable')
   const lock=join(root,'running')

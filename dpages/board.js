@@ -1,4 +1,6 @@
 const paths={
+  theme:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 3v18m3-15v12m3-10v8',
+  sliders:'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
   up:'M12 20V4m-7 7 7-7 7 7',star:'m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z',
   bell:'M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3Zm5 10q2 3 4 0',
   branch:'M5 3v12a3 3 0 0 0 3 3h11M5 8h14m-3-3 3 3-3 3m0 4 3 3-3 3',
@@ -39,13 +41,21 @@ function control(label,glyph,action,cls=''){
 }
 function taskCard(t,project,index,children){
   const card=btn('',()=>read(t.id),'card');
-  const top=group('div','card-top',el('span','#'+t.number,'number'),el('span',project,'project-name'));
+  const symbol=el('span',t.projectId?Array.from(project)[0]?.toLocaleUpperCase():'','project-symbol');
+  if(!t.projectId)symbol.append(icon('folder'));
+  symbol.dataset.tone=String([...project].reduce((sum,ch)=>sum+ch.codePointAt(0),0)%6);
+  symbol.setAttribute('aria-hidden','true');
+  const projectLabel=el('span',project,'project-name');projectLabel.title=project;
+  const top=group('div','card-top',symbol,projectLabel,el('span','· '+t.number,'number'));
   if(['high','urgent'].includes(t.priority)){
     const flag=group('span','urgent',icon('flag'));flag.title=t.priority==='urgent'?'Срочно':'Высокий приоритет';flag.setAttribute('aria-label',flag.title);top.append(flag);
   }
   const summary=group('span','card-summary',el('span',t.title,'task-title'));
   if(!preferences.hide&&t.description)summary.append(el('span',t.description,'card-description'));
-  if(t.tags?.length)summary.append(group('span','task-tags',...t.tags.map(tag=>el('span',tag))));
+  if(t.tags?.length)summary.append(group('span','task-tags',...t.tags.map(tag=>{
+    const badge=el('span',tag);badge.dataset.tone=String([...tag].reduce((sum,ch)=>sum+ch.codePointAt(0),0)%6);
+    return badge;
+  })));
   card.append(top,summary);
   const meta=el('div',null,'card-meta');
   const parent=index.get(t.parentId),subs=children.get(t.id)||[];
@@ -87,11 +97,11 @@ function show(data){
     if(!children.has(t.parentId))children.set(t.parentId,[]);
     children.get(t.parentId).push(t);
   }
-  if(!names.has(filter))filter='';
+  if(filter!=='@none'&&!names.has(filter))filter='';
   const add=control('Новая задача','plus',create,'primary new-task');add.append(el('span','Новая задача'));
   const title=el('h1','Задачи'),count=el('span',null,'count');
   const heading=group('div','heading',title,count,add);
-  const project=select('Проект',[['','Все проекты'],...data.projects.slice().sort((a,b)=>Number(b.favorite)-Number(a.favorite)||a.title.localeCompare(b.title,'ru')).map(p=>[p.id,(p.favorite?'★ ':'')+p.title])],filter);
+  const project=select('Проект',[['','Все проекты'],['@none','Без проекта'],...data.projects.slice().sort((a,b)=>Number(b.favorite)-Number(a.favorite)||a.title.localeCompare(b.title,'ru')).map(p=>[p.id,(p.favorite?'★ ':'')+p.title])],filter,{searchable:true});
   const search=el('input');search.type='search';search.placeholder='Найти задачу';search.setAttribute('aria-label',search.placeholder);search.value=query;
   const actions=el('div',null,'project-actions');projectActions(actions);
   const filters=group('div','filters',group('div','project-filter',project,actions),group('label','search',icon('search'),search));
@@ -105,24 +115,51 @@ function show(data){
     tabs.append(tab);
   }
   for(const [label,key] of [['Доска','board'],['Список','list']])views.append(control(label,key,()=>{layout=key;render()}));
+  const options=boardOptions(render);options.id='board-options';
+  const toggleOptions=control('Фильтры и сортировка','sliders',()=>{optionsOpen=!optionsOpen;render()},'filter-toggle');
+  toggleOptions.setAttribute('aria-controls',options.id);
+  const active=el('span',null,'filter-count');toggleOptions.append(active);
+  filters.append(toggleOptions);
+  const clear=btn('Сбросить фильтры',()=>{
+    if(scope==='mine')scope='main';
+    query=filter=assignedTo=priorityFilter=stateFilter='';activeTags=[];tagMode='any';favoritesOnly=false;show(board);
+  },'clear-filters');
+  const applied=group('div','applied',el('span'),clear);
   function render(){
     const backlog=scope==='backlog',mine=scope==='mine';
     explanation.hidden=!backlog;
     views.hidden=backlog;
     for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));
     [...views.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(layout===(i?'list':'board'))));
-    const needle=query.trim().toLowerCase();
+    const needle=query.trim().toLowerCase().replace(/^[#№]\s*/,'');
+    const today=new Date();today.setHours(0,0,0,0);
+    const selected=[
+      assignedTo&&(assignedTo==='@none'?'Без исполнителя':assignedTo),
+      priorityFilter&&priorityLabels[priorityFilter],stateFilter&&stateLabels[stateFilter],
+      favoritesOnly&&'Избранные',tagMode==='untagged'?'Без тегов':activeTags.join(tagMode==='all'?' + ':', ')
+    ].filter(Boolean);
+    active.textContent=selected.length||'';active.hidden=!selected.length;
+    toggleOptions.setAttribute('aria-expanded',String(optionsOpen));options.hidden=!optionsOpen;
+    applied.firstChild.textContent=selected.join(' · ');
+    applied.hidden=!selected.length&&!filter&&!needle&&!mine;
+    const matchesState=t=>{
+      if(stateFilter==='blocked')return t.status!=='done'&&t.dependsOn?.some(id=>index.has(id)&&index.get(id).status!=='done');
+      if(stateFilter==='late')return !['done','backlog'].includes(t.status)&&t.dueDate&&new Date(t.dueDate+'T00:00:00')<today;
+      return !stateFilter||t.status===stateFilter;
+    };
     const favorites=new Set(board.projects.filter(p=>p.favorite).map(p=>p.id));
-    const matching=board.tasks.filter(t=>(!filter||t.projectId===filter)&&(!favoritesOnly||favorites.has(t.projectId))&&
+    const matching=board.tasks.filter(t=>(!filter||(filter==='@none'?!t.projectId:t.projectId===filter))&&
+      (!assignedTo||(assignedTo==='@none'?!t.assignees.length:t.assignees.includes(assignedTo)))&&
+      (!priorityFilter||(t.priority||'none')===priorityFilter)&&matchesState(t)&&(!favoritesOnly||favorites.has(t.projectId))&&
       (tagMode==='untagged'?!t.tags?.length:!activeTags.length||activeTags[tagMode==='all'?'every':'some'](tag=>t.tags?.includes(tag)))&&
       [t.title,t.description,'#'+t.number,names.get(t.projectId),...t.assignees,...(t.tags||[])].join(' ').toLowerCase().includes(needle)).sort(compareTasks);
     backlogCount.textContent=String(matching.filter(t=>t.status==='backlog').length);
     const visible=matching.filter(t=>(t.status==='backlog')===backlog&&(!mine||t.assignees.includes(board.user)));
     count.textContent=String(visible.length);grid.className='board '+(backlog||layout==='list'?'as-list':'');grid.replaceChildren();
     if(!visible.length){
-      const restricted=mine||filter||needle||favoritesOnly||tagMode==='untagged'||activeTags.length;
+      const restricted=!applied.hidden;
       const empty=group('div','no-results',icon('board'),el('b',restricted?'По этим условиям задач нет':'Пока нет задач'));
-      if(restricted)empty.append(btn('Сбросить фильтры',()=>{if(mine)scope='main';query=filter='';activeTags=[];tagMode='any';favoritesOnly=false;show(board)}));
+      if(restricted)empty.append(el('span','Измените условия поиска или сбросьте фильтры.'));
       else empty.append(el('span',backlog?'Нажмите «Новая задача», чтобы сохранить идею.':'Создайте первую задачу и назначьте исполнителей.'));
       grid.append(empty);return;
     }
@@ -133,19 +170,20 @@ function show(data){
     for(const [key,[label,color]] of Object.entries(stages)){
       if(key==='backlog')continue;
       const tasks=visible.filter(t=>t.status===key);
-      const col=el('section',null,'lane');col.style.setProperty('--dot',color);
+      const col=el('section',null,'lane');col.dataset.stage=key;col.style.setProperty('--dot',color);
       const body=el('div',null,'stack');body.id='lane-'+key;
       const toggle=btn('',()=>{collapsed.set(key,!body.hidden);fold()},'lane-title');
       toggle.setAttribute('aria-controls',body.id);
       toggle.append(el('span',null,'dot'),el('b',label),el('span',String(tasks.length),'count'),icon('chevron'));
       function fold(){body.hidden=collapsed.get(key)??false;toggle.setAttribute('aria-expanded',String(!body.hidden))}
-      fold();col.append(toggle,body);
+      const plus=control('Добавить задачу · '+label,'plus',()=>create(key),'lane-add');
+      fold();col.append(group('div','lane-head',toggle,plus),body);
       for(const t of tasks)body.append(taskCard(t,names.get(t.projectId)||'Без проекта',index,children));
       if(!tasks.length){col.classList.add('empty-lane');body.append(el('div','Нет задач','empty-stage'));toggle.disabled=true;toggle.removeAttribute('aria-expanded')}
       grid.append(col);
     }
   }
   project.onchange=()=>{filter=project.value;projectActions(actions);render()};search.oninput=()=>{query=search.value;render()};
-  main.replaceChildren(heading,group('div','switches',tabs,views),filters,boardOptions(render),explanation,grid);render();
+  main.replaceChildren(heading,group('div','switches',tabs,views),filters,options,applied,explanation,grid);render();
 }
 async function reload(){show(await call('workspace'))}

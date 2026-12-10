@@ -606,7 +606,7 @@ const { create, read, leaveTask } = (() => {
     };
     return section;
   }
-  function render(task, activity = [], commentId) {
+  function render(task, activity = [], commentId, initialStage) {
     if (task) remember(task);
     const dependencyWarning = el('p', '', 'dt-dependency-warning');
     dependencyWarning.hidden = true;
@@ -618,12 +618,13 @@ const { create, read, leaveTask } = (() => {
     const project = select(
       'Проект',
       [['', 'Без проекта'], ...projects()],
-      task ? task.projectId || '' : filter || '',
+      task ? task.projectId || '' : filter==='@none'?'':filter || '',
+      {searchable:true},
     );
     const status = select(
       'Этап',
       Object.entries(stages).map(([id, v]) => [id, v[0]]),
-      task?.status || (scope === 'backlog' ? 'backlog' : 'todo'),
+      task?.status || initialStage || (scope === 'backlog' ? 'backlog' : 'todo'),
     );
     const priority = select('Приоритет', priorities, task?.priority || 'normal');
     const date = el('input');
@@ -829,7 +830,7 @@ const { create, read, leaveTask } = (() => {
     }
   }
   return {
-    create: () => render(null),
+    create: stage => render(null,[],null,stage),
     read: async (id, commentId) => {
       const [{ task, activity }, snapshot] = await Promise.all([call('task_get', { id }), call('workspace')]);
       board = snapshot;

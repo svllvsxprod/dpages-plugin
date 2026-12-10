@@ -537,8 +537,8 @@
 .workspace-dialog .dt-choose{border-top:1px solid var(--line);padding-top:14px}
 .dt-history summary{cursor:pointer;padding-block:5px;font-weight:600}
 .dt-history .dt-source{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,monospace}
-.dt-history del{background:#ffe2e4;color:#802137}
-.dt-history ins{background:#dcf7e5;color:#145633}
+.dt-history del{background:light-dark(#ffe2e4,#50272f);color:light-dark(#802137,#ffc1ca)}
+.dt-history ins{background:light-dark(#dcf7e5,#174333);color:light-dark(#145633,#a8efca)}
 
 dp-picture:not([hidden]) { display:block; min-width:0; max-width:100%; margin-block:8px; }
 dp-picture button { display:block; padding:0; overflow:hidden; }

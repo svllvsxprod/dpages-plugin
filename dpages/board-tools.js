@@ -1,11 +1,14 @@
 // Display preferences can survive a frame reload when the host permits storage.
 const displayKey=()=>{const host=new URL(board.url).origin;return 'dpages.display.'+(host==='https://dpages.top'?'':host+'.')+board.user};
+let optionsOpen=false,assignedTo='',priorityFilter='',stateFilter='';
+const priorityLabels={urgent:'Срочный',high:'Высокий',normal:'Обычный',low:'Низкий',none:'Без приоритета'};
+const stateLabels={todo:'В планах',doing:'В работе',review:'На проверке',done:'Готово',blocked:'Ждут выполнения',late:'Просрочены'};
 let preferences,activeTags=[],tagMode="any",favoritesOnly=false;
 function loadPreferences(){
   const defaults={sort:'created',direction:'desc',hide:false};
   try{
     const saved=JSON.parse(localStorage.getItem(displayKey()));
-    if(saved&&['created','deadline'].includes(saved.sort)&&['asc','desc'].includes(saved.direction))
+    if(saved&&['created','deadline','priority'].includes(saved.sort)&&['asc','desc'].includes(saved.direction))
       return {sort:saved.sort,direction:saved.direction,hide:saved.hide===true};
   }catch{}
   return defaults;
@@ -15,6 +18,10 @@ function savePreferences(){
 }
 function compareTasks(a,b){
   const sign=preferences.direction==='asc'?1:-1;
+  if(preferences.sort==='priority'){
+    const rank={none:0,low:1,normal:2,high:3,urgent:4};
+    return sign*((rank[a.priority]||0)-(rank[b.priority]||0))||b.number-a.number;
+  }
   if(preferences.sort==='deadline'){
     if(Boolean(a.dueDate)!==Boolean(b.dueDate))return a.dueDate?-1:1;
     return sign*(a.dueDate||'').localeCompare(b.dueDate||'')||b.number-a.number;
@@ -22,7 +29,13 @@ function compareTasks(a,b){
   return sign*((a.createdAt||'').localeCompare(b.createdAt||'')||a.number-b.number);
 }
 function boardOptions(render){
-  const sort=select('Сортировка',[['created','По дате создания'],['deadline','По дедлайну']],preferences.sort);
+  const person=select('Исполнитель',[['','Все исполнители'],['@none','Без исполнителя'],...board.users.map(u=>[u,u])],assignedTo);
+  const priority=select('Приоритет',[['','Все приоритеты'],...Object.entries(priorityLabels)],priorityFilter);
+  const state=select('Состояние',[['','Все состояния'],...Object.entries(stateLabels)],stateFilter);
+  person.onchange=()=>{assignedTo=person.value;render()};
+  priority.onchange=()=>{priorityFilter=priority.value;render()};
+  state.onchange=()=>{stateFilter=state.value;render()};
+  const sort=select('Сортировка',[['created','По дате создания'],['deadline','По дедлайну'],['priority','По приоритету']],preferences.sort);
   sort.onchange=()=>{preferences.sort=sort.value;savePreferences();render()};
   const direction=control('Направление сортировки','up',()=>{
     preferences.direction=preferences.direction==='asc'?'desc':'asc';
@@ -39,7 +52,7 @@ function boardOptions(render){
     favorites.setAttribute('aria-pressed',String(favoritesOnly));
     const options=[...new Set([...board.tags,...board.tasks.flatMap(t=>t.tags||[])])].filter(t=>!activeTags.includes(t));
     const menu=select('Теги',[['',activeTags.length?'Ещё тег':'Все теги'],
-      ['none','Без тегов'],...options.map(t=>['tag:'+t,t])],tagMode==='untagged'?'none':'');
+      ['none','Без тегов'],...options.map(t=>['tag:'+t,t])],tagMode==='untagged'?'none':'',{searchable:options.length>6});
     menu.onchange=()=>{
       if(menu.value==='none'){tagMode='untagged';activeTags=[]}
       else if(menu.value){if(tagMode==='untagged')tagMode='any';activeTags.push(menu.value.slice(4))}
@@ -59,8 +72,9 @@ function boardOptions(render){
     }
   }
   paint();
-  return group('div','board-options',group('div','option-line',tags,group('div','order',sort,direction),favorites,
-    group('label','hide-description',hide,'Скрыть описание')),chosen);
+  return group('section','board-options',group('div','option-grid',person,priority,state,tags),
+    group('div','option-line',group('div','order',sort,direction),favorites,
+      group('label','hide-description',hide,'Скрыть описание')),chosen);
 }
 function dialog(title){
   const box=el('dialog',null,'workspace-dialog'),body=el('div',null,'dialog-content');

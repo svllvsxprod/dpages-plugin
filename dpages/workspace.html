@@ -6,13 +6,28 @@
 <header class="top"><button class="brand" aria-label="Разделы хаба" aria-haspopup="dialog" title="Разделы хаба"><img width="32" height="32" src="__LOGO__" alt="">__WORDMARK__</button>
 <div id="user"></div><button id="refresh" aria-label="Обновить" title="Обновить"></button>
 <button id="open" aria-label="Открыть в хабе" title="Открыть в хабе">В хаб</button></header>
-<div id="error" role="alert"></div><main>Подключаем доску…</main>
+<div id="error" role="alert"></div><main><div class="loading" role="status">Подключаем доску…</div></main>
 <script>
 'use strict';
 const $=s=>document.querySelector(s), main=$('main'), pending=new Map();
-const stages={backlog:['Бэклог','#9284ad'],todo:['В планах','#9a99aa'],doing:['В работе','#9873dd'],review:['Проверка','#d59946'],done:['Готово','#43ae85']};
+const stages={backlog:['Бэклог','#9284ad'],todo:['В планах','#9a99aa'],doing:['В работе','#c28811'],review:['На проверке','#926ad4'],done:['Готово','#21845d']};
 let seq=0,board,filter='',query='',detail,busy=false;
-function applyTheme(ctx){if(['dark','light'].includes(ctx?.theme))document.documentElement.style.colorScheme=ctx.theme}
+// Follow the host unless this user explicitly pins a palette. Some MCP
+// hosts provide an opaque frame without storage, so the live choice must
+// also work entirely in memory.
+const palettes=[['host','Как в приложении'],['light','Светлая'],['graphite','Графитовая'],['dark','Тёмная']];
+let hostTheme='',palette='host';
+try{
+  const saved=localStorage.getItem('dpages.workspace.theme');
+  if(palettes.some(([id])=>id===saved))palette=saved;
+}catch{}
+function applyTheme(ctx){
+  if(['dark','light','graphite'].includes(ctx?.theme))hostTheme=ctx.theme;
+  const theme=palette==='host'?hostTheme:palette;
+  document.documentElement.dataset.theme=theme||'system';
+  document.documentElement.style.colorScheme=theme==='graphite'?'dark':theme;
+}
+applyTheme();
 function post(msg){parent.postMessage({jsonrpc:'2.0',...msg},'*')}
 function rpc(method,params={}){
   return new Promise((resolve,reject)=>{
@@ -21,7 +36,11 @@ function rpc(method,params={}){
     post({id,method,params});
   });
 }
-function error(e){if(!board)main.textContent='После входа нажмите «Обновить».';$('#error').textContent=e.message}
+function error(e){
+  if(!board)main.replaceChildren(group('section','no-results',icon('refresh'),el('b','Не удалось открыть доску'),
+    el('span','Проверьте подключение и вход в Delsteg.'),btn('Попробовать снова',reload,'primary')));
+  $('#error').textContent=e.message;
+}
 async function act(fn){
   if(busy)return;
   busy=true;main.setAttribute('aria-busy','true');$('#error').textContent='';
@@ -39,6 +58,14 @@ function btn(text,fn,cls){const b=el('button',text,cls);b.type='button';b.onclic
 
 const projects=()=>board.projects.map(p=>[p.id,p.title]);
 /*components*/
+const themePicker=select('Тема',palettes,palette);
+themePicker.id='appearance';
+themePicker.prepend(icon('theme'));
+themePicker.onchange=()=>{
+  palette=themePicker.value;applyTheme();
+  try{localStorage.setItem('dpages.workspace.theme',palette)}catch{}
+};
+$('#user').after(themePicker);
 $('.brand').append(icon('chevron'));
 $('.brand').onclick=()=>{
   if(!board)return;
@@ -68,7 +95,7 @@ addEventListener('message',e=>{
   if(m.method==='ui/notifications/host-context-changed')applyTheme(m.params);
   if(m.method==='ui/resource-teardown')post({id:m.id,result:{}});
 });
-rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.6.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'dpages',version:'1.7.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
   applyTheme(result.hostContext);
   post({method:'ui/notifications/initialized',params:{}});
   new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);

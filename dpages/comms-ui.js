@@ -6,7 +6,7 @@ async function openComms(section, peer) {
   const page = el('section', null, 'comms-page');
   main.replaceChildren(pageTabs(), page);
   const active = () => page.isConnected && board.user === owner && currentPage === section;
-  let generation = 0, cleanup = () => {}, richDrafts = false;
+  let generation = 0, cleanup = () => {}, richDrafts = false, richChat = false;
   const observer = new MutationObserver(() => {
     if (!page.isConnected) { cleanup(); observer.disconnect(); }
   });
@@ -66,6 +66,7 @@ async function openComms(section, peer) {
     };
     const data = fetched || await invoke('chat_list');
     if (!current()) return;
+    richChat=data.capabilities?.richMessages===true;
     const threads = new Map(data.threads.map(t=>[t.username,t]));
     const names = [...threads.keys(), ...data.people.map(p=>p.username).filter(u=>!threads.has(u))];
     const labels = new Map(data.people.map(p=>[p.username,p.name]));
@@ -79,6 +80,21 @@ async function openComms(section, peer) {
     }
     if (!body.childElementCount) body.append(el('p','Нет доступных собеседников','comms-empty'));
   }
+  function checklistSteps(taskId) {
+    return (taskId && board.tasks.find(t=>t.id===taskId)?.checklist) || [];
+  }
+  function checklistSelect(steps, selected='') {
+    const known = Boolean(selected) && steps.some(step=>step.id===selected);
+    return select('Пункт чек-листа',[['','Без пункта'],
+      ...steps.map(step=>[step.id,(step.done?'☑ ':'')+step.text]),
+      ...(known||!selected?[]:[[selected,'Пункт недоступен']])],known?selected:'');
+  }
+  function fileSize(size) {
+    if (!Number.isFinite(size)) return '';
+    if (size>=1024*1024) return (size/1048576).toLocaleString('ru-RU',{maximumFractionDigits:1})+' МБ';
+    if (size>=1024) return Math.round(size/1024)+' КБ';
+    return size+' Б';
+  }
   async function conversation(username, title, restoring=false) {
     const {body,current} = screen(title, people);
     const transcript = el('div',null,'comms-transcript');
@@ -86,27 +102,209 @@ async function openComms(section, peer) {
     const [label,input] = field('Сообщение',true);
     const task = taskPicker('Задача',true);
     let key = retryable();
+    const fileKeys=new WeakMap();
+    function fileKey(file) {
+      if(!fileKeys.has(file))fileKeys.set(file,crypto.randomUUID());
+      return fileKeys.get(file);
+    }
     const status = el('p',null,'comms-status');
     status.setAttribute('role','status');
-    let messages = [], cursor = null, request = 0, lastRead, polling = false;
+    let messages = [], cursor = null, request = 0, lastRead, polling = false, version;
+    let openMessageDialog, retired = false;
+    function messageDialog(m,title) {
+      const modal=dialog(title);
+      const state={id:m.id, revision:m.revision, box:modal.box};
+      openMessageDialog=state;
+      modal.box.addEventListener('close',()=>{if(openMessageDialog===state)openMessageDialog=null},{once:true});
+      return modal;
+    }
+    function retire() {
+      retired=true; ++request; clearInterval(timer);
+      openMessageDialog?.box.close();
+      openMessageDialog=null;
+      messages=[];cursor=null;lastRead=null;
+      input.value='';picked.clear();transcript.replaceChildren();
+      body.replaceChildren(el('p','Доступ к переписке изменился.'),btn('К диалогам',()=>people()));
+    }
     const earlier = btn('Предыдущие сообщения',()=>load(true));
+    const chatLink = ()=>rpc('ui/open-link',{url:new URL('#chat',board.url).href});
+    const attachmentUrl = (m,fileId)=>'/api/chat/'+encodeURIComponent(username)+'/messages/'+
+      encodeURIComponent(m.id)+'/attachments/'+encodeURIComponent(fileId);
+    function saveAttachment(m,file) {
+      const {body:fields,box,run}=messageDialog(m,'Сохранить вложение');
+      const [label,path]=field('Имя в папке обмена',false,file.name.split(/[/\\]/).at(-1));
+      fields.append(label,btn('Сохранить файл',()=>run(async()=>{
+        if (!path.value.trim() || !current())return;
+        const result=await invoke('chat_attachment_download',{username,messageId:m.id,attachmentId:file.id,destination:path.value.trim()});
+        if(current())status.textContent='Сохранено · '+result.path;
+        box.close();
+      })));
+    }
+    function preview(m,file){return ()=>invoke('chat_attachment_preview',{username,messageId:m.id,attachmentId:file.id});}
+    function markdownBody(m,shown) {
+      const files=m.attachments||[];
+      const picture=file=>{shown.add(file.id);return inlinePicture(file.name,preview(m,file));};
+      return [richText(m.text,(token,href)=>{
+        const url=href&&new URL(href);
+        if(url&&url.origin!==new URL(board.url).origin)return;
+        const path=url?url.pathname:token.href;
+        let file=files.find(f=>attachmentUrl(m,f.id)===path);
+        if(!file&&!url&&token.type==='image'){
+          let name;try{name=decodeURIComponent(path)}catch{return}
+          const matches=files.filter(f=>f.name===name);
+          if(matches.length===1)file=matches[0];
+        }
+        if(file)return imageCandidate(file)?picture(file):btn(file.name,chatLink);
+      })];
+    }
+    function messageNode(m) {
+      const own=m.sender===owner;
+      const item=group('article',own?'comms-message mine':'comms-message',
+        group('header','',el('b',own?'Вы':title),el('small',liveTime(m.createdAt)+(m.editedAt?' · изменено':''))));
+      const shown=new Set();
+      if(m.format==='markdown'&&m.text)item.append(...markdownBody(m,shown));
+      else if(m.text)item.append(el('p',m.text));
+      if(m.taskId){
+        const linked=board.tasks.find(t=>t.id===m.taskId);
+        const step=m.checklistItemId?checklistSteps(m.taskId).find(s=>s.id===m.checklistItemId):null;
+        item.append(btn(linked&&step?'№'+linked.number+' · '+step.text:taskTitle(m.taskId),
+          ()=>{show(board);return read(m.taskId);},'home-link'));
+      } else if(m.checklistItemId){
+        const linked=board.tasks.find(t=>checklistSteps(t.id).some(step=>step.id===m.checklistItemId));
+        if(linked){
+          const step=checklistSteps(linked.id).find(s=>s.id===m.checklistItemId);
+          item.append(btn(step?'№'+linked.number+' · '+step.text:'Пункт чек-листа',
+            ()=>{show(board);return read(linked.id);},'home-link'));
+        }
+      }
+      for(const file of m.attachments||[]){
+        if(imageCandidate(file)&&!shown.has(file.id))item.append(inlinePicture(file.name,preview(m,file)));
+        const save=btn('Сохранить '+file.name,()=>saveAttachment(m,file));
+        if(Number.isFinite(file.size))save.title=fileSize(file.size);
+        item.append(save);
+      }
+      if(own&&richChat&&Number.isSafeInteger(m.revision))
+        item.append(group('div','comms-actions',
+          btn('Изменить',()=>editMessage(m)),btn('Удалить',()=>deleteMessage(m))));
+      return item;
+    }
+    function editMessage(m) {
+      const {box,body:fields,run}=messageDialog(m,'Изменить сообщение');
+      const [textLabel,editor]=field('Сообщение',true,m.text||'');
+      const taskSelect=taskPicker('Задача',true);
+      taskSelect.value=m.taskId||'';
+      const format=select('Формат',[['plain','Обычный текст'],['markdown','Markdown']],m.format||'plain');
+      const retained=new Map((m.attachments||[]).map(f=>[f.id,f]));
+      const retainedList=el('div',null,'dt-picks');
+      const checklistWrap=el('div');
+      let checklist;
+      function drawChecklist(selected){
+        checklistWrap.replaceChildren();checklist=null;
+        const steps=checklistSteps(taskSelect.value);
+        if(!steps.length && !selected)return;
+        checklist=checklistSelect(steps,selected);
+        checklistWrap.append(checklist);
+      }
+      taskSelect.onchange=()=>drawChecklist('');
+      function drawRetained(){
+        retainedList.replaceChildren();
+        for(const file of retained.values()){
+          const remove=control('Убрать '+file.name,'close',()=>{retained.delete(file.id);drawRetained()});
+          const item=group('div','dt-pick',group('div','row',el('span',file.name),remove));
+          if(imageCandidate(file))item.append(inlinePicture(file.name,preview(m,file)));
+          retainedList.append(item);
+        }
+      }
+      const picked=pickedAttachments('Прикрепить файл к сообщению',()=>retained.size);
+      fields.append(textLabel,row(taskSelect),row(format),checklistWrap,retainedList,picked.node,
+        row(btn('Отмена',()=>box.close()),btn('Сохранить сообщение',()=>run(async()=>{
+          const text=editor.value.trim();
+          const files=[...retained.keys()].map(id=>({id})),added=await picked.encoded();
+          if(!text&&!files.length&&!added.length&&!taskSelect.value)throw Error('Введите текст, выберите задачу или файл.');
+          await invoke(added.length?'chat_edit_with_files':'chat_edit',{username,messageId:m.id,revision:m.revision,
+            text,format:format.value,taskId:taskSelect.value||null,
+            checklistItemId:checklist?.value||null,attachments:[...files,...added],confirmed:true});
+          box.close();
+          if(current())await load(false);
+        }),'primary')));
+      drawChecklist(m.checklistItemId||'');drawRetained();
+    }
+    function deleteMessage(m) {
+      const {box,body,run}=messageDialog(m,'Удалить сообщение?');
+      body.append(el('p','Сообщение и его вложения будут удалены в диалоге обоих участников.'),
+        row(btn('Отмена',()=>box.close()),btn('Удалить сообщение',()=>run(async()=>{
+          await invoke('chat_delete',{username,messageId:m.id,revision:m.revision,confirmed:true});
+          box.close();
+          if(current())await load(false);
+        }),'primary')));
+    }
+    const format=select('Формат',[['plain','Обычный текст'],['markdown','Markdown']],'plain');
+    const checklistWrap=el('div');
+    let checklist;
+    function drawChecklist(){
+      checklistWrap.replaceChildren();checklist=null;
+      const steps=checklistSteps(task.value);
+      if(!steps.length)return;
+      checklist=checklistSelect(steps);
+      checklistWrap.append(checklist);
+    }
     const send = btn('Отправить сообщение',async()=>{
       const text = input.value.trim();
-      if (!text) return;
-      const args = {username,text,...(task.value ? {taskId:task.value} : {})};
-      await invoke('chat_send',{...args,requestId:key(args),confirmed:true});
+      if(!text && !task.value && !picked.files.length) return;
+      const base = richChat
+        ? {username,text,...(format.value!=='plain'||!text?{format:format.value}:{}),
+            ...(task.value?{taskId:task.value}:{}),...(checklist?.value?{checklistItemId:checklist.value}:{})}
+        : {username,text,...(task.value?{taskId:task.value}:{})};
+      if (!richChat && (picked.files.length || format.value==='markdown' || checklist?.value || !text)) {
+        throw Error('Для отправки этого черновика обновите сервер delsteg.');
+      }
+      const files = richChat ? await picked.encoded() : [];
+      if (!current() || retired) return;
+      await invoke(files.length?'chat_send_with_files':'chat_send',
+        {...base,...(files.length?{attachments:files}:{}),requestId:key({...base,files:picked.files.map(fileKey)}),confirmed:true});
       if (!current()) return;
-      input.value = ''; task.value = ''; send.disabled = true; key = retryable();
+      input.value = ''; task.value = ''; format.value='plain'; picked.clear(); drawChecklist();
+      key = retryable(); refresh();
       await load(false);
     },'primary');
+    const picked = pickedAttachments('Прикрепить файл к сообщению',0,refresh);
+    function refresh(){
+      const text=input.value.trim();
+      send.disabled=!(text || task.value || picked.files.length) ||
+        (!richChat && (!text || format.value==='markdown' || checklist?.value || picked.files.length>0));
+    }
+    format.onchange=refresh;
     send.disabled = true;
-    input.oninput = () => { send.disabled = !input.value.trim(); };
+    input.oninput = refresh;
+    task.onchange = ()=>{drawChecklist();refresh()};
     earlier.hidden = true;
-    body.append(earlier, transcript, status, label, row(task,send));
+    body.append(earlier, transcript, status, label, row(task, send),
+      ...(richChat ? [row(format), checklistWrap, picked.node] :
+        [el('small','На этом сервере доступны только обычный текст и ссылка на задачу.','comms-notice')]));
     async function load(older,markRead=true) {
+      if(retired)return;
       const ticket = ++request;
-      const data = await invoke('chat_messages',{username,...(older ? {before:cursor} : {})});
+      let data;
+      try {
+        data=await invoke('chat_messages',{username,...(older ? {before:cursor} : {})});
+      } catch(error) {
+        if(!current() || ticket!==request)return;
+        if(older && error.status===404)return load(false,markRead);
+        if([401,403,404,410].includes(error.status))retire();
+        throw error;
+      }
       if (!current() || ticket!==request) return;
+      richChat=data.capabilities?.richMessages===true;
+      refresh();
+      if (data.conversationVersion!==version) {
+        const changed = version!==undefined;
+        version = data.conversationVersion;
+        if (changed) {
+          // Edits and deletes invalidate loaded rows and cursors: discard them.
+          messages=[]; cursor=null;
+          if (older) { if (current()) await load(false,markRead); return; }
+        }
+      }
       if (older) {
         const known = new Set(messages.map(m=>m.id));
         messages = [...data.messages.filter(m=>!known.has(m.id)),...messages];
@@ -119,18 +317,32 @@ async function openComms(section, peer) {
       earlier.hidden = !cursor;
       const nearEnd = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 8;
       const oldHeight = transcript.scrollHeight, oldTop = transcript.scrollTop;
-      const nodes = messages.map(m=>{
-        const item = group('article',m.sender===owner?'comms-message mine':'comms-message',
-          group('header','',el('b',m.sender===owner?'Вы':title),el('small',liveTime(m.createdAt))),el('p',m.text));
-        if (m.taskId) item.append(btn(taskTitle(m.taskId),()=>{show(board); return read(m.taskId);},'home-link'));
-        return item;
-      });
-      transcript.replaceChildren(...nodes);
+      const previous=new Map([...transcript.children].map(row=>[row.dataset.id,row]));
+      const keep=new Set(messages.map(m=>m.id));
+      for(const [id,row] of previous) if(!keep.has(id))row.remove();
+      let lastRow=null;
+      for(const m of messages){
+        let row=previous.get(m.id);
+        const signature=JSON.stringify([m,richChat]);
+        if(!row || row.messageSignature!==signature){
+          const updated=messageNode(m);
+          updated.dataset.id=m.id;updated.messageSignature=signature;
+          row?.replaceWith(updated);row=updated;
+        }
+        const next=lastRow?lastRow.nextSibling:transcript.firstChild;
+        if(row!==next)transcript.insertBefore(row,next);
+        lastRow=row;
+      }
+      if(openMessageDialog) {
+        const record=messages.find(m=>m.id===openMessageDialog.id);
+        if(!record || record.revision!==openMessageDialog.revision)openMessageDialog.box.close();
+      }
       if (older) transcript.scrollTop = oldTop + transcript.scrollHeight - oldHeight;
       else if (nearEnd) transcript.scrollTop = transcript.scrollHeight;
       status.textContent = messages.length ? '' : 'Сообщений пока нет';
       const last = messages.at(-1);
-      if (markRead && !document.hidden && last && last.id!==lastRead) {
+      if (markRead && !document.hidden && last && last.id!==lastRead &&
+          transcript.scrollHeight-transcript.clientHeight-transcript.scrollTop<8) {
         await invoke('chat_read',{username,throughId:last.id});
         if (current()) lastRead=last.id;
       }
@@ -142,13 +354,12 @@ async function openComms(section, peer) {
       if (document.hidden || busy || polling || connection.recovering) return;
       polling = true;
       try { await load(false); }
-      catch(e) { if (current()) {
-        if(!e.retryable){transcript.replaceChildren();messages=[];cursor=null;lastRead=null;earlier.hidden=true}
+      catch(e) { if (current() && !retired) {
         status.textContent='Не удалось обновить переписку';
       } }
       finally { polling=false; }
     },12000);
-    cleanup=()=>{clearInterval(timer);messages=[];};
+    cleanup=()=>{retired=true;clearInterval(timer);openMessageDialog?.box.close();messages=[];picked.clear()};
     await load(false,!restoring);
   }
   async function accounts(fetched) {

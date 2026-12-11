@@ -50,7 +50,7 @@ function dataUrl(file) {
     reader.readAsDataURL(file);
   });
 }
-function pickedAttachments(label, initialCount=0) {
+function pickedAttachments(label, initialCount=0, onChange) {
   const input=el('input');input.type='file';input.multiple=true;input.hidden=true;
   input.setAttribute('aria-label',label);
   const attach=control(label,'clip',()=>input.click(),'dt-attach');
@@ -59,7 +59,7 @@ function pickedAttachments(label, initialCount=0) {
   function draw() {
     list.replaceChildren();
     for(const file of files) {
-      const remove=control('Убрать '+file.name,'close',()=>{files=files.filter(f=>f!==file);draw()});
+      const remove=control('Убрать '+file.name,'close',()=>{files=files.filter(f=>f!==file);draw();onChange?.()});
       const item=group('div','dt-pick',group('div','row',el('span',file.name),remove));
       if(imageCandidate(file)) item.append(inlinePicture(file.name,async()=>{
         const mime=rasterType(new Uint8Array(await file.slice(0,16).arrayBuffer()));
@@ -71,11 +71,11 @@ function pickedAttachments(label, initialCount=0) {
   }
   input.onchange=()=>{
     const next=[...files,...input.files];input.value='';notice.textContent='';
-    if(next.length+initialCount>8 || next.reduce((n,f)=>n+f.size,0)>16*1024*1024) {
+    if(next.length+(typeof initialCount==='function'?initialCount():initialCount)>8 || next.reduce((n,f)=>n+f.size,0)>16*1024*1024) {
       notice.textContent='Можно прикрепить до восьми файлов общим размером до 16 МБ.';return;
     }
-    files=next;draw();
+    files=next;draw();onChange?.();
   };
-  return {node:group('div','dt-pick-group',input,attach,notice,list),get files(){return files},clear(){files=[];draw()},
+  return {node:group('div','dt-pick-group',input,attach,notice,list),get files(){return files},clear(){files=[];draw();onChange?.()},
     async encoded(){return Promise.all(files.map(async file=>({name:file.name,mime:file.type || 'application/octet-stream',data:(await dataUrl(file)).split(',')[1]})))}};
 }

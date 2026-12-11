@@ -131,7 +131,7 @@ addEventListener('message',e=>{
   }
 });
 async function initializeFrame(){
-  const result=await rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.10.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'});
+  const result=await rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.10.1'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'});
   if(tornDown)return;
   connection.ready();
   applyTheme(result.hostContext);

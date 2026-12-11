@@ -131,7 +131,8 @@ export const tools = [{
     const projects = data.projects.map(({id,title,revision,favorite=false,watchers=[]})=>({id,title,revision,favorite,watchers}));
     const tasks = data.tasks.map(({id,title,number,createdAt,status,revision,description="",tags=[],watchers=[],parentId=null,dependsOn=[],relatedIds=[],projectId,assignees,dueDate,priority,assignee,checklist=[],commentCount=0,attachments=[]})=>{
       const preview = markdownPreviewRuns(description);
-      return {id,title,number,createdAt,status,revision,description:preview.map(run=>run.text).join(''),preview,tags,watchers,parentId,dependsOn,relatedIds,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority,commentCount,files:attachments.length,steps:checklist.length,completed:checklist.filter(step=>step.done).length};
+      return {id,title,number,createdAt,status,revision,description:preview.map(run=>run.text).join(''),preview,tags,watchers,parentId,dependsOn,relatedIds,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority,commentCount,files:attachments.length,steps:checklist.length,completed:checklist.filter(step=>step.done).length,
+        checklist:checklist.map(({id,text,done})=>({id,text,done}))};
     });
     const url = ctx.origin + '/#tracker';
     const backlog = tasks.filter(t=>t.status==='backlog').length;

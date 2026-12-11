@@ -6,12 +6,13 @@
 <header class="top"><button class="brand" aria-label="Разделы хаба" aria-haspopup="dialog" title="Разделы хаба"><img width="32" height="32" src="__LOGO__" alt="">__WORDMARK__</button>
 <div id="user"></div><button id="refresh" aria-label="Обновить" title="Обновить"></button>
 <button id="open" aria-label="Открыть в хабе" title="Открыть в хабе">В хаб</button></header>
+<aside id="connection" hidden><div><strong role="status"></strong><small role="timer" aria-live="off"></small></div><button type="button">Повторить сейчас</button></aside>
 <div id="error" role="alert"></div><main><div class="loading" role="status">Открываем delsteg…</div></main>
 <script>
 'use strict';
 const $=s=>document.querySelector(s), main=$('main'), pending=new Map();
 const stages={backlog:['Бэклог','#9284ad'],todo:['В планах','#9a99aa'],doing:['В работе','#c28811'],review:['На проверке','#926ad4'],done:['Готово','#21845d']};
-let seq=0,board,filter='',query='',detail,busy=false;
+let seq=0,board,filter='',query='',detail,busy=false,tornDown=false;
 // Follow the host unless this user explicitly pins a palette. Some MCP
 // hosts provide an opaque frame without storage, so the live choice must
 // also work entirely in memory.
@@ -31,12 +32,18 @@ applyTheme();
 function post(msg){parent.postMessage({jsonrpc:'2.0',...msg},'*')}
 function rpc(method,params={}){
   return new Promise((resolve,reject)=>{
-    const id=++seq, timer=setTimeout(()=>{pending.delete(id);reject(Error('Нет ответа. Проверьте результат в хабе.'))},60000);
-    pending.set(id,m=>{clearTimeout(timer);m.error?reject(Error(m.error.message)):resolve(m.result)});
+    const id=++seq, timer=setTimeout(()=>{pending.delete(id);reject(Object.assign(Error('Нет ответа. Проверьте результат в хабе.'),{retryable:true}))},60000);
+    pending.set(id,m=>{
+      clearTimeout(timer);
+      if(!m.error){resolve(m.result);return}
+      reject(Object.assign(Error(m.error.message),{retryable:m.error.data?.retryable===true || /^(?:MCP )?(?:transport|connection) (?:closed|disconnected)$/i.test(m.error.message)}));
+    });
     post({id,method,params});
   });
 }
 function error(e){
+  if(tornDown)return;
+  if(e.retryable){connection.failed();return}
   if(!board)main.replaceChildren(group('section','no-results',icon('refresh'),el('b','Не удалось открыть delsteg'),
     el('span','Проверьте подключение и вход в delsteg.'),btn('Попробовать снова',reload,'primary')));
   $('#error').textContent=e.message;
@@ -47,8 +54,15 @@ async function act(fn){
   try{await fn()}catch(e){error(e)}finally{busy=false;main.removeAttribute('aria-busy')}
 }
 async function call(name,args={}){
-  const result=await rpc('tools/call',{name:'dpages_'+name,arguments:args});
-  if(result.isError)throw Error(result.content[0].text);
+  let result;
+  try{
+    result=await rpc('tools/call',{name:'dpages_'+name,arguments:args});
+    if(result.isError)throw Object.assign(Error(result.content[0].text),{retryable:result._meta?.retryable===true,status:result._meta?.status});
+  }catch(e){
+    if(name==='workspace'&&e.status===403){connection.reset();clearWorkspace()}
+    connection.errorState(e);throw e
+  }
+  if (args.inApp && /^(chat|mail)_/.test(name)) return result._meta.privateData;
   return name==='workspace'?result._meta.board:result.structuredContent??JSON.parse(result.content[0].text);
 }
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
@@ -71,9 +85,12 @@ $('.brand').onclick=()=>{
   if(!board)return;
   const panel=el('dialog',null,'hub-links');
   panel.setAttribute('aria-label','Разделы хаба');
-  panel.append(group('div','heading',el('h2','Разделы хаба'),control('Закрыть','close',()=>panel.close())),
-    el('p','Открыть раздел на сайте delsteg. В чате можно управлять каждым разделом через плагин.'));
-  for(const [route,title] of Object.entries({home:'Главная',projects:'Проекты',tracker:'Трекер',clients:'Кабинеты заказчиков',finance:'Финансы',documents:'Документы',notes:'Заметки',vault:'Доступы',infrastructure:'Инфраструктура'})){
+  panel.append(group('div','heading',el('h2','Разделы хаба'),control('Закрыть','close',()=>panel.close())));
+  for(const [route,title] of Object.entries({home:'Главная',projects:'Проекты',tracker:'Трекер',chat:'Личные чаты',mail:'Почта',clients:'Кабинеты заказчиков',finance:'Финансы',documents:'Документы',notes:'Заметки',vault:'Доступы',infrastructure:'Инфраструктура'})){
+    if (route==='mail'||route==='chat') {
+      const link=btn(title,()=>{panel.close();return leaveTask(()=>openComms(route));});
+      link.append(icon('arrow'));panel.append(link);continue;
+    }
     const link=btn(title,()=>{panel.close();return rpc('ui/open-link',{url:new URL('#'+route,board.url).href})});
     link.append(icon('external'));panel.append(link);
   }
@@ -86,19 +103,40 @@ $('.brand').onclick=()=>{
 };
 $('#refresh').append(icon('refresh'));
 $('#open').append(icon('external'));
-$('#refresh').onclick=()=>act(()=>leaveTask(()=>detail?read(detail):reload()));
-$('#open').onclick=()=>act(()=>board&&rpc('ui/open-link',{url:onHome()?new URL('#home',board.url).href:board.url+(detail?'?task='+encodeURIComponent(detail)+'&view=full':'')}));
+$('#refresh').onclick=()=>connection.recovering?connection.refresh(true):act(()=>leaveTask(()=>main.querySelector('.comms-page')?main.querySelector('.comms-page').reload():detail?read(detail):reload()));
+$('#open').onclick=()=>act(()=>board&&rpc('ui/open-link',{url:main.querySelector('.comms-page')?new URL('#'+currentPage,board.url).href:onHome()?new URL('#home',board.url).href:board.url+(detail?'?task='+encodeURIComponent(detail)+'&view=full':'')}));
+function clearWorkspace(){
+  document.querySelectorAll('dialog').forEach(d=>d.close());main.replaceChildren();preferences=null;board=null;detail=null;
+  $('#user').replaceChildren();refreshBadge(0);
+  for(const finish of pending.values())finish({error:{message:'Учётная запись изменилась.'}});
+  pending.clear();
+}
 addEventListener('message',e=>{
   const m=e.data;if(e.source!==parent||m?.jsonrpc!=='2.0')return;
-  if(pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id);return}
-  if(m.method==='ui/notifications/tool-result'&&m.params?._meta?.board&&!board)landing(m.params._meta.board);
+  if(!m.method&&pending.has(m.id)){pending.get(m.id)(m);pending.delete(m.id);return}
+  if(tornDown)return;
+  const incoming=m.params?._meta?.board;
+  if(m.method==='ui/notifications/tool-result'&&incoming){
+    const changed=board&&(board.user!==incoming.user||board.url!==incoming.url);
+    if(changed){
+      connection.reset();clearWorkspace();
+    }
+    if(!board||changed)landing(incoming);
+  }
   if(m.method==='ui/notifications/host-context-changed')applyTheme(m.params);
-  if(m.method==='ui/resource-teardown')post({id:m.id,result:{}});
+  if(m.method==='ui/resource-teardown'){
+    tornDown=true;connection.stop();
+    for(const finish of pending.values())finish({error:{message:'Рабочее пространство закрыто.'}});
+    pending.clear();document.querySelectorAll('dialog').forEach(d=>d.close());main.replaceChildren();$('#user').replaceChildren();board=null;post({id:m.id,result:{}});
+  }
 });
-rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.9.2'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'}).then(result=>{
+async function initializeFrame(){
+  const result=await rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.10.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'});
+  if(tornDown)return;
+  connection.ready();
   applyTheme(result.hostContext);
   post({method:'ui/notifications/initialized',params:{}});
   new ResizeObserver(()=>post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})).observe(document.body);
-  setTimeout(()=>{if(!board)act(reload)},400);
-}).catch(error);
+}
+initializeFrame().then(()=>setTimeout(()=>{if(!board&&!tornDown&&!connection.recovering)act(reload)},400)).catch(error);
 </script></body></html>

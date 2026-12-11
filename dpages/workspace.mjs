@@ -112,8 +112,8 @@ export const tools = [{
   }
 },{
   name:'dpages_workspace',title:'delsteg',icons,
-  description:'Open the interactive delsteg app. Defaults to the personal overview. Use view=tracker to open the task board directly.',
-  inputSchema:{type:'object',properties:{view:{type:'string',enum:['overview','tracker']}},additionalProperties:false},
+  description:'Open the interactive delsteg app. Defaults to the personal overview. Use view=tracker, mail or chat for the matching section. Mail and chat open privately inside the view.',
+  inputSchema:{type:'object',properties:{view:{type:'string',enum:['overview','tracker','mail','chat']}},additionalProperties:false},
   annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:true},
   _meta:{
     ui:{resourceUri:uri},
@@ -123,7 +123,7 @@ export const tools = [{
   async run({view='overview'},ctx) {
     const [data,{unreadCount},home] = await Promise.all([
       ctx.api('/api/tracker/workspace'),ctx.api('/api/tracker/inbox/count'),
-      view==='tracker'?null:overview(ctx).catch(e=>{
+      view!=='overview'?null:overview(ctx).catch(e=>{
         if(e.status===401||e.status===403)throw e;
         return {unavailable:true};
       })
@@ -136,11 +136,12 @@ export const tools = [{
     const url = ctx.origin + '/#tracker';
     const backlog = tasks.filter(t=>t.status==='backlog').length;
     const open = tasks.filter(t=>t.status!=='done'&&t.status!=='backlog').length;
-    const landing=home?'overview':'tracker';
-    const pageUrl=home?ctx.origin+'/#home':url;
-    const title=home?'delsteg · Главная. '+pageUrl:'delsteg · '+projects.length+' проектов · '+open+' открытых задач · в бэклоге '+backlog+'. '+url;
+    const landing=view==='overview'&&!home?'tracker':view;
+    const pageUrl=home?ctx.origin+'/#home':ctx.origin+'/#'+landing;
+    const titles={overview:'Главная',mail:'Почта',chat:'Чат'};
+    const title=titles[landing]?'delsteg · '+titles[landing]+'. '+pageUrl:'delsteg · '+projects.length+' проектов · '+open+' открытых задач · в бэклоге '+backlog+'. '+url;
     return {content:[{type:'text',text:title}],
       structuredContent:{url,pageUrl,view:landing,projects:projects.length,open,backlog,unreadCount,total:tasks.length},
-      _meta:{board:{home:frameHome(home,tasks),projects,tasks,tags:data.tags??[],unreadCount,url,user:ctx.session.user,users:ctx.session.users}}};
+      _meta:{board:{view:landing,home:frameHome(home,tasks),projects,tasks,tags:data.tags??[],unreadCount,url,user:ctx.session.user,users:ctx.session.users}}};
   }
 }];

@@ -835,6 +835,22 @@ const { create, read, leaveTask, richText } = (() => {
       note.textContent = '';
     });
     const page = group('div', 'dt-page', warning, top, grid);
+    if(task)page.recover=async(snapshot,stillHere)=>{
+      const editing=()=>page.contains(document.activeElement)&&document.activeElement.matches('input,textarea,select,[contenteditable=true]');
+      const canRender=()=>stillHere() && page.isConnected && !dirty() && !editing() && !busy;
+      if(!canRender())return;
+      const fresh=await call('task_get',{id:task.id});
+      if(canRender()) {
+        const y=scrollY, focused=page.contains(document.activeElement)?document.activeElement:null;
+        const label=focused?.getAttribute('aria-label')||focused?.textContent;
+        board=snapshot;refreshBadge(snapshot.unreadCount);render(fresh.task,fresh.activity);
+        if(label && focused?.tagName==='BUTTON') {
+          const equivalent=[...main.querySelectorAll('button')].filter(b=>(b.getAttribute('aria-label')||b.textContent)===label);
+          if(equivalent.length===1)equivalent[0].focus({preventScroll:true});
+        }
+        window.scrollTo(0,y);
+      }
+    };
     if (links) {
       top.after(links.parent);
       page.append(links.node);

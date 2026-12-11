@@ -71,7 +71,10 @@ export async function selectServer(value) {
   await discover(target);
   await privateDirectory(home);
   activeOrigin();
-  if (target !== origin) await lock((await stored('session'))?.token);
+  if (target !== origin) {
+    await lock((await stored('session'))?.token);
+    await store('communications', null);
+  }
   const generation=target===origin?initialProfile?.generation:randomUUID();
   const tmp = profile + '.' + randomUUID();
   try {
@@ -202,9 +205,9 @@ export async function save(input, bytes) {
 }
 
 export function loginRequired() {
-  return new Error(
+  return Object.assign(new Error(
     'Войдите в delsteg в локальном терминале командой ' + cli('login') + '. Пароль и код вводите только там.',
-  );
+  ),{status:401});
 }
 
 export async function request(path, token, { method = 'GET', body, binary = false, signal } = {}) {
@@ -226,8 +229,11 @@ export async function request(path, token, { method = 'GET', body, binary = fals
       body: JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
-  } catch {
-    throw new Error('Соединение с ' + origin + ' прервалось. Перед повтором изменения проверьте результат.');
+  } catch (cause) {
+    const reason=cause.cause || cause;
+    const retryable=!signal?.aborted && (timeout.aborted ||
+      /^(?:E(?:AI_AGAIN|CONNRESET|CONNREFUSED|HOSTUNREACH|NETDOWN|NETUNREACH|NOTFOUND|TIMEDOUT|PIPE)|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))$/.test(reason.code));
+    throw Object.assign(new Error('Соединение с ' + origin + ' прервалось. Перед повтором изменения проверьте результат.'),{retryable});
   }
   if (!response.ok) {
     const message = (await response.json().catch(() => null))?.error;
@@ -236,9 +242,16 @@ export async function request(path, token, { method = 'GET', body, binary = fals
         ? loginRequired()
         : new Error(typeof message === 'string' ? message : 'Хаб ответил HTTP ' + response.status);
     error.status = response.status;
+    error.retryable = [502,503,504].includes(response.status) && (path==='/api/session' || typeof message!=='string');
     throw error;
   }
-  const value = binary ? Buffer.from(await response.arrayBuffer()) : await response.json();
+  let value;
+  try { value=binary ? Buffer.from(await response.arrayBuffer()) : await response.json(); }
+  catch(cause) {
+    if(!signal?.aborted && (timeout.aborted || cause.cause?.code==='UND_ERR_SOCKET' || cause.cause?.code==='ECONNRESET'))
+      throw Object.assign(Error('Соединение прервалось при получении ответа.'),{retryable:true});
+    throw cause;
+  }
   if (path !== '/api/login') return value;
   const cookie = response.headers.getSetCookie().find((item) => item.startsWith(cookieName + '='));
   const session = cookie?.split(';')[0].slice(cookieName.length + 1);
@@ -253,6 +266,26 @@ export async function context(signal) {
   const api = (path, options) => request(path, saved.token, { ...options, signal });
   const { user, users, sessionBinding } = await api('/api/session');
   if (!user || user !== saved.user || !sessionBinding) throw loginRequired();
+  // A new login invalidates grants even for the same username. Profile generation
+  // also invalidates an earlier grant when returning to a previously used server.
+  const binding = createHash('sha256').update(JSON.stringify([origin, initialProfile?.generation, user, sessionBinding, saved.token])).digest('hex');
+  const requireCurrentSession = async () => {
+    activeOrigin();
+    const current = await stored('session');
+    if (current?.token !== saved.token || current.user !== user) throw loginRequired();
+  };
+  const commsScopes = async () => {
+    await requireCurrentSession();
+    const grant = await stored('communications');
+    return grant?.binding === binding && Array.isArray(grant.scopes) ? grant.scopes : [];
+  };
+  const setCommsScopes = async scopes => {
+    await requireCurrentSession();
+    await store('communications', scopes.length ? {binding,scopes} : null);
+  };
+  const requireCommsScope = async scope => {
+    if (!(await commsScopes()).includes(scope)) throw Object.assign(Error('Разрешение '+scope+' отключено. Настройте его в личном терминале: '+cli('permissions')),{status:403});
+  };
   const vaultKey = async () => {
     const { config } = await api('/api/vault/config');
     if (!config) throw new Error('Настройте хранилище в терминале командой ' + cli('setup-vault'));
@@ -263,5 +296,5 @@ export async function context(signal) {
       );
     return key;
   };
-  return { origin, filesDir, api, upload:(...args)=>{activeOrigin();return upload(...args)}, save:(...args)=>{activeOrigin();return save(...args)}, session: { user, users }, vaultKey };
+  return { origin, filesDir, api, upload:(...args)=>{activeOrigin();return upload(...args)}, save:(...args)=>{activeOrigin();return save(...args)}, session: { user, users }, vaultKey, commsScopes, setCommsScopes, requireCommsScope };
 }

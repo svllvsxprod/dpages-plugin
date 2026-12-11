@@ -1,6 +1,6 @@
 {
   "name": "dpages",
-  "version": "1.9.2",
+  "version": "1.10.0",
   "description": "Управление рабочим пространством delsteg от имени участника команды.",
   "author": {
     "name": "delsteg"

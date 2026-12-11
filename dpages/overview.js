@@ -39,7 +39,9 @@ function homeRow(meta,title,text,action,open){
   button.append(copy,icon('arrow'));
   return button;
 }
+const chatNoticeTitle=item=>'Личный чат · '+item.chatUsername;
 async function openReminder(item){
+  if(item.chatUsername)return openComms('chat',item.chatUsername);
   await call('tracker_mark_read',{ids:[item.id]});
   if(item.taskId)return read(item.taskId,item.commentId);
   if(item.projectId)await rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
@@ -146,6 +148,7 @@ function fold(label,count,...children){
   return details;
 }
 function landing(data,explicit=false){
+  if(!explicit&&['chat','mail'].includes(data.view)){setup(data);return openComms(data.view).catch(error)}
   const home=data.home;
   if(!home&&!explicit)return show(data); // Older installations still open the tracker.
   currentPage='overview';setup(data);
@@ -175,7 +178,7 @@ function landing(data,explicit=false){
   }
   const reminders=home.reminders.map(n=>homeRow(
     [n.mention?'Упоминание':'Новое',n.author,n.number?'№'+n.number:''].filter(Boolean).join(' · '),
-    n.title||n.projectTitle||'Уведомление',n.text,'',()=>openReminder(n)));
+    n.chatUsername?chatNoticeTitle(n):n.title||n.projectTitle||'Уведомление',n.text,'',()=>openReminder(n)));
   const risks={high:'Высокий риск',medium:'Есть риск',low:'Низкий риск',unknown:'Мало данных о сроках',idle:'Нет активных задач'};
   const groups=home.projects.map(p=>{
     const b=homeRow([risks[p.risk],p.active?'Активных задач · '+p.active:'',p.nextDueDate?'Срок · '+homeDate(p.nextDueDate):''].filter(Boolean).join(' · '),

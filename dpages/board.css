@@ -290,3 +290,7 @@ button.primary {background:var(--brand);color:var(--brand-ink);border-radius:9px
 .inbox-results .notice-row{border-bottom:1px solid var(--line);padding-bottom:9px;min-width:0}
 .notice-preview summary{font-size:13px;color:var(--accent);cursor:pointer;padding:6px 0}
 .notice-preview>div{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:9px 0;overflow-wrap:anywhere}
+#connection:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+#connection strong,#connection small{display:block}
+#connection small{color:var(--muted);font-variant-numeric:tabular-nums}
+#connection button{color:var(--accent);background:var(--soft);border-radius:9px;padding:6px 10px;white-space:normal}

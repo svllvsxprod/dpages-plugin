@@ -126,14 +126,13 @@ function refreshBadge(n){
 refreshBadge(0);
 let countPending=false;
 async function checkCount(){
-  if(!board||busy||countPending||document.hidden)return;
+  if(!board||busy||countPending||document.hidden||connection.recovering)return;
   countPending=true;
   try{const result=await call('tracker_inbox_count');if(!busy)refreshBadge(result.unreadCount)}
   catch{/* Explicit refresh and inbox opening report connection errors. */}
   finally{countPending=false}
 }
 setInterval(checkCount,60000);
-document.addEventListener('visibilitychange',checkCount);
 // Keep filters only inside this running frame, separate for each signed-in user.
 let inboxFilters;
 async function openInbox(){
@@ -192,10 +191,10 @@ async function openInbox(){
     clear.textContent=filtered()?'Отметить показанные прочитанными':'Отметить всё прочитанным';
     results.setAttribute('aria-busy',String(loading));
   }
-  function schedule(delay=0,more=false){
+  function schedule(delay=0,more=false,recovering=false){
     clearTimeout(timer);
     const token=++request;
-    if(!more){items=[];before=null;results.replaceChildren()}
+    if(!more&&!recovering){items=[];before=null;results.replaceChildren()}
     controls(true);status.textContent='Ищем уведомления…';
     const load=()=>run(async()=>{
       try{
@@ -216,6 +215,7 @@ async function openInbox(){
     });
     if(delay)timer=setTimeout(load,delay);else return load();
   }
+  box.recover=()=>schedule(0,false,true);
   search.oninput=()=>{state.query=search.value;schedule(220)};
   search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();schedule()}};
   project.onchange=()=>{state.project=project.value;schedule()};
@@ -227,6 +227,10 @@ async function openInbox(){
     unread=Math.max(0,unread-1);refreshBadge(unread);
   }
   async function open(item,commentId=item.commentId){
+    if(item.chatUsername){
+      box.close();
+      return leaveTask(()=>openComms('chat',item.chatUsername));
+    }
     await mark(item);
     if(item.taskId)changed=false;
     box.close();
@@ -264,7 +268,7 @@ async function openInbox(){
       b.classList.toggle('unread',!item.read);
       const date=new Date(item.createdAt).toLocaleString('ru',{dateStyle:'short',timeStyle:'short'});
       b.append(el('small',[!item.read&&'Новое',item.author,date].filter(Boolean).join(' · ')),
-        el('b',(item.number?'№'+item.number+' · ':'Проект · ')+(item.title||item.projectTitle)),el('span',item.text));
+        el('b',item.chatUsername?chatNoticeTitle(item):(item.number?'№'+item.number+' · ':'Проект · ')+(item.title||item.projectTitle)),el('span',item.text));
       const actions=row();
       if(!item.read)actions.append(control('Отметить прочитанным · '+item.title,'check',()=>run(async()=>{
         await mark(item);
@@ -275,7 +279,7 @@ async function openInbox(){
         await rpc('ui/open-link',{url:new URL('#projects/'+encodeURIComponent(item.projectId),board.url).href});
       })));
       if(item.commentId)actions.append(btn('К задаче',()=>run(()=>open(item,null))));
-      results.append(group('div','notice-row',b,actions,preview(item)));
+      results.append(group('div','notice-row',b,actions,...(item.chatUsername?[]:[preview(item)])));
     }
     if(before)results.append(btn('Показать ещё',()=>schedule(0,true)));
   }

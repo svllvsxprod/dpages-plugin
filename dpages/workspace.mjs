@@ -1,4 +1,7 @@
 import {readFileSync} from 'node:fs';
+import { markdownTools } from './render.js';
+
+const { markdownPreviewRuns } = markdownTools();
 
 const icon = readFileSync(new URL('./assets/sidebar.png', import.meta.url)).toString('base64');
 export const icons = [{src:'data:image/png;base64,'+icon,mimeType:'image/png',sizes:['48x48']}];
@@ -126,8 +129,10 @@ export const tools = [{
       })
     ]);
     const projects = data.projects.map(({id,title,revision,favorite=false,watchers=[]})=>({id,title,revision,favorite,watchers}));
-    const tasks = data.tasks.map(({id,title,number,createdAt,status,revision,description="",tags=[],watchers=[],parentId=null,dependsOn=[],relatedIds=[],projectId,assignees,dueDate,priority,assignee,checklist=[],commentCount=0,attachments=[]})=>
-      ({id,title,number,createdAt,status,revision,description:description.slice(0,240),tags,watchers,parentId,dependsOn,relatedIds,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority,commentCount,files:attachments.length,steps:checklist.length,completed:checklist.filter(step=>step.done).length}));
+    const tasks = data.tasks.map(({id,title,number,createdAt,status,revision,description="",tags=[],watchers=[],parentId=null,dependsOn=[],relatedIds=[],projectId,assignees,dueDate,priority,assignee,checklist=[],commentCount=0,attachments=[]})=>{
+      const preview = markdownPreviewRuns(description);
+      return {id,title,number,createdAt,status,revision,description:preview.map(run=>run.text).join(''),preview,tags,watchers,parentId,dependsOn,relatedIds,projectId,assignees:assignees??(assignee?[assignee]:[]),dueDate,priority,commentCount,files:attachments.length,steps:checklist.length,completed:checklist.filter(step=>step.done).length};
+    });
     const url = ctx.origin + '/#tracker';
     const backlog = tasks.filter(t=>t.status==='backlog').length;
     const open = tasks.filter(t=>t.status!=='done'&&t.status!=='backlog').length;

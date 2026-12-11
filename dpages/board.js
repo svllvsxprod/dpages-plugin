@@ -51,7 +51,11 @@ function taskCard(t,project,index,children){
     const flag=group('span','urgent',icon('flag'));flag.title=t.priority==='urgent'?'Срочно':'Высокий приоритет';flag.setAttribute('aria-label',flag.title);top.append(flag);
   }
   const summary=group('span','card-summary',el('span',t.title,'task-title'));
-  if(!preferences.hide&&t.description)summary.append(el('span',t.description,'card-description'));
+  if(!preferences.hide && t.description) {
+    const runs = t.preview || markdownPreviewRuns(t.description);
+    const parts = renderPreviewRuns((tag, attrs, child) => group(tag, '', child), runs);
+    summary.append(group('span', 'card-description', ...parts));
+  }
   if(t.tags?.length)summary.append(group('span','task-tags',...t.tags.map(tag=>{
     const badge=el('span',tag);badge.dataset.tone=String([...tag].reduce((sum,ch)=>sum+ch.codePointAt(0),0)%6);
     return badge;

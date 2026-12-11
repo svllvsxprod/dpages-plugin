@@ -62,7 +62,7 @@ async function call(name,args={}){
     if(name==='workspace'&&e.status===403){connection.reset();clearWorkspace()}
     connection.errorState(e);throw e
   }
-  if (args.inApp && /^(chat|mail)_/.test(name)) return result._meta.privateData;
+  if (name.endsWith('_with_files') || (args.inApp && /^(chat|mail)_/.test(name))) return result._meta.privateData;
   return name==='workspace'?result._meta.board:result.structuredContent??JSON.parse(result.content[0].text);
 }
 function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, extname } from 'node:path';
+import { pickedFile, pickedBytes } from './picked-files.mjs';
 import { rasterType } from './shared/raster.js';
 
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -156,6 +157,9 @@ async function trackerBody(ctx, { id, taskId, ...body }) {
     for (const file of body.attachments) {
       if (file.id && Object.keys(file).length === 1) {
         files.push({ id: file.id });
+      } else if (Object.hasOwn(file,'data')) {
+        remaining -= pickedBytes(file,remaining).length;
+        files.push(file);
       } else {
         if (!file.path || file.id) throw new Error('Use either {id} or {path,name?,mime?} per attachment.');
         const bytes = await ctx.upload(file.path, remaining);
@@ -407,9 +411,11 @@ export const tools = [
     ...tool(
       'task_attachment_preview',
       'Display an authenticated raster attachment inside the dpages workspace.',
-      { taskId: id, fileId: id },
+      { taskId: id, fileId: id, expectedUser:{type:'string'}, expectedOrigin:{type:'string'} },
       ['taskId', 'fileId'],
-      async ({ taskId, fileId }, ctx) => {
+      async ({ taskId, fileId, expectedUser, expectedOrigin }, ctx) => {
+        if ((expectedUser && expectedUser !== ctx.session.user) || (expectedOrigin && expectedOrigin !== ctx.origin))
+          throw Error('Сеанс изменился.');
         const bytes = await ctx.api(taskPath(taskId) + '/attachments/' + fileId + '?preview=1', { binary: true });
         const mime = rasterType(bytes);
         if (!mime) throw Error('Предпросмотр недоступен.');
@@ -505,3 +511,20 @@ export const tools = [
     }
   ),
 ];
+
+
+// Route files selected by an app file picker through the same authorization,
+// revision, size and idempotency paths as the original tracker operation.
+for (const base of tools.filter(t=>['dpages_task_create','dpages_task_update','dpages_comment_create','dpages_comment_update'].includes(t.name))) {
+  tools.push({...base,name:base.name+'_with_files',_meta:{ui:{visibility:['app']}},
+    inputSchema:object({...base.inputSchema.properties,
+      attachments:{type:'array',minItems:1,maxItems:8,items:{oneOf:[object({id},['id']),pickedFile]}},
+      expectedUser:{type:'string'},expectedOrigin:{type:'string'},
+    },[...base.inputSchema.required,'attachments','expectedUser','expectedOrigin']),
+    async run({expectedUser,expectedOrigin,...args},ctx){
+      if(expectedUser!==ctx.session.user || expectedOrigin!==ctx.origin)throw Error('Сеанс изменился.');
+      const value=await base.run(args,ctx);
+      return {content:[],_meta:{privateData:value}};
+    }
+  });
+}

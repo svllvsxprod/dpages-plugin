@@ -157,54 +157,17 @@ const { create, read, leaveTask, richText } = (() => {
       text, embed,
     );
   }
-  // Observe only mounted images. Never fetch URLs supplied in Markdown.
-  const visiblePictures = new IntersectionObserver(entries => {
-    for (const entry of entries) if (entry.isIntersecting) {
-      visiblePictures.unobserve(entry.target);
-      entry.target.load();
-    }
-  }, { rootMargin: '160px' });
-  customElements.define('dp-picture', class extends HTMLElement {
-    connectedCallback() { if (!this.started) visiblePictures.observe(this); }
-    disconnectedCallback() { visiblePictures.unobserve(this); }
-    async load() {
-      if (this.started) return;
-      this.started = true;
-      try {
-        const result = await rpc('tools/call', { name: 'dpages_task_attachment_preview', arguments: this.file });
-        const source = result._meta?.image;
-        if (!/^data:image\/(png|jpeg|gif|webp|avif);base64,/.test(source)) throw Error();
-        const image = el('img');
-        image.alt = this.caption;
-        image.src = source;
-        await image.decode();
-        const expand = control('Увеличить ' + this.caption, 'external', () => {
-          const { box, body } = dialog(this.caption);
-          box.classList.add('dt-gallery');
-          body.append(image.cloneNode());
-          box.onclick = e => { if (e.target === box) box.close(); };
-        });
-        expand.replaceChildren(image);
-        this.replaceChildren(expand);
-      } catch {
-        // Keep the original attachment link below the text even in clients
-        // without support for app-only tools or large resource messages.
-        this.hidden = true;
-      }
-    }
-  });
   function taskBody(text, items, id) {
     const attachments = items || [], shown = new Set(), links = el('div', null, 'dt-files');
     const taskUrl = board.url + '?task=' + encodeURIComponent(id) + '&view=full';
     const open = () => rpc('ui/open-link', { url: taskUrl });
-    const raster = file => /\.(png|jpe?g|gif|webp|avif)$/i.test(file.name) ||
-      /^image\/(png|jpeg|gif|webp|avif)$/i.test(file.mime || file.type);
+    const expectedUser=board.user, expectedOrigin=new URL(board.url).origin;
     const picture = file => {
       shown.add(file.id);
-      const node = el('dp-picture', 'Загружаем изображение…');
-      node.caption = file.name;
-      node.file = { taskId: id, fileId: file.id };
-      return node;
+      return inlinePicture(file.name,async()=>{
+        const result=await rpc('tools/call',{name:'dpages_task_attachment_preview',arguments:{taskId:id,fileId:file.id,expectedUser,expectedOrigin}});
+        return result._meta?.image;
+      });
     };
     const content = richText(text, (token, href) => {
       const url = href && new URL(href);
@@ -217,9 +180,9 @@ const { create, read, leaveTask, richText } = (() => {
         const matches = attachments.filter(f => f.name === name);
         if (matches.length === 1) file = matches[0];
       }
-      if (file) return raster(file) ? picture(file) : btn(file.name, open);
+      if (file) return imageCandidate(file) ? picture(file) : btn(file.name, open);
     });
-    const previews = attachments.filter(f => raster(f) && !shown.has(f.id)).map(picture);
+    const previews = attachments.filter(f => imageCandidate(f) && !shown.has(f.id)).map(picture);
     for (const item of attachments) {
       const link = action(item.name, 'external', open);
       link.title = 'Открыть вложения в хабе';
@@ -301,23 +264,30 @@ const { create, read, leaveTask, richText } = (() => {
         }),
     };
   }
+  function callWithPicked(name,args,picked,existing=[]) {
+    if(!picked.files.length)return call(name,args);
+    const identity={expectedUser:board.user,expectedOrigin:new URL(board.url).origin};
+    return picked.encoded().then(files=>call(name+'_with_files',{...args,...identity,
+      attachments:[...existing.map(({id})=>({id})),...files]}));
+  }
   function discussion(id, activity) {
     const comments = activity.filter((c) => c.type === 'comment');
     const edits = new Map();
     function editOwn(c) {
       const editor = input('Изменить комментарий', c.text, 32000, true);
+      const picked=pickedAttachments('Прикрепить файл к изменённому комментарию',(c.attachments||[]).length);
       const cancel = btn('Отмена', () => { edits.delete(c.id); paint(); });
       const save = btn('Сохранить комментарий', async () => {
         const text=editor.value.trim();
-        if(!text&&!c.attachments?.length)throw Error('Введите комментарий.');
-        const updated=await locked(panel,()=>call('comment_update',{
+        if(!text&&!c.attachments?.length&&!picked.files.length)throw Error('Введите комментарий.');
+        const updated=await locked(panel,()=>callWithPicked('comment_update',{
           taskId:id,id:c.id,revision:c.revision,text,
           attachments:(c.attachments||[]).map(({id})=>({id}))
-        }));
+        },picked,c.attachments));
         Object.assign(c,updated);
         edits.delete(c.id);paint();
       },'primary');
-      const panel=group('div','dt-edit-comment',editor,row(cancel,save));
+      const panel=group('div','dt-edit-comment',editor,picked.node,row(cancel,save));
       edits.set(c.id,panel);paint();focusField(editor);
     }
     function deleteOwn(c) {
@@ -333,6 +303,7 @@ const { create, read, leaveTask, richText } = (() => {
     const list = el('div', null, 'dt-thread'),
       count = el('span', null, 'dt-count');
     const draft = input('Комментарий · @участник', '', 32000, true);
+    const picked=pickedAttachments('Прикрепить файл к комментарию');
     const reply = el('div', null, 'dt-reply');
     let replyTo = null,
       requestId = crypto.randomUUID();
@@ -397,13 +368,13 @@ const { create, read, leaveTask, richText } = (() => {
       'send',
       async () => {
         const text = draft.value.trim();
-        if (!text) throw Error('Введите комментарий.');
+        if (!text && !picked.files.length) throw Error('Введите комментарий или прикрепите файл.');
         const c = await locked(draft.parentElement, () =>
-          call('comment_create', { taskId: id, text, requestId, ...(replyTo ? { replyTo } : {}) }),
+          callWithPicked('comment_create', { taskId: id, text, requestId, ...(replyTo ? { replyTo } : {}) },picked),
         );
         if (!comments.some((old) => old.id === c.id)) comments.push(c);
         requestId = crypto.randomUUID();
-        draft.value = '';
+        draft.value = '';picked.clear();
         respond(null);
         paint();
       },
@@ -423,10 +394,9 @@ const { create, read, leaveTask, richText } = (() => {
         group('div', 'dt-heading', el('h3', 'Обсуждение'), count),
         list,
         reply,
-        draft,
-        group('div', 'dt-footer', send),
+        group('div','dt-compose-inline', draft,picked.node,send),
       ),
-      dirty: () => !!draft.value.trim() || edits.size>0,
+      dirty: () => !!draft.value.trim() || picked.files.length>0 || edits.size>0,
     };
   }
   // Relationship edits save immediately. Keep the editor, checklist and comment
@@ -674,7 +644,8 @@ const { create, read, leaveTask, richText } = (() => {
     const thread = task ? discussion(task.id, activity) : null;
     const versions = task ? history(task.id) : null;
     const view = el('div', null, 'dt-summary');
-    const editor = group('div', 'dt-editor', field('Описание · Markdown', desc));
+    const picked=pickedAttachments('Прикрепить файл к задаче',task?.attachments?.length || 0);
+    const editor = group('div', 'dt-editor', field('Описание · Markdown', desc),picked.node);
     const heading = el('h2');
     const rename = action('Сохранить название', 'check', async () => {
       const value = title.value.trim();
@@ -751,7 +722,7 @@ const { create, read, leaveTask, richText } = (() => {
       };
     }
     let baseline = values();
-    dirty = () => JSON.stringify(values()) !== JSON.stringify(baseline) || !!thread?.dirty() || !!links?.dirty();
+    dirty = () => JSON.stringify(values()) !== JSON.stringify(baseline) || !!thread?.dirty() || !!links?.dirty() || picked.files.length>0;
     const note = el('span', null, 'dt-feedback');
     note.setAttribute('role', 'status');
     const save = action(
@@ -766,7 +737,7 @@ const { create, read, leaveTask, richText } = (() => {
         if (fields.checklist.some((s) => !s.text))
           throw Error('Заполните или уберите пустые пункты чек-листа.');
         if (!task) {
-          const created = await locked(grid, () => call('task_create', { ...fields, requestId }));
+          const created = await locked(grid, () => callWithPicked('task_create', { ...fields, requestId },picked));
           followStage(created.status);
           render(created);
           return;
@@ -774,10 +745,11 @@ const { create, read, leaveTask, richText } = (() => {
         const patch = Object.fromEntries(
           Object.entries(fields).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(baseline[k])),
         );
-        if (Object.keys(patch).length) {
+        if (Object.keys(patch).length || picked.files.length) {
           task = await locked(grid, () =>
-            call('task_update', { id: task.id, revision: task.revision, ...patch }),
+            callWithPicked('task_update', { id: task.id, revision: task.revision, ...patch },picked,task.attachments),
           );
+          picked.clear();
           followStage(task.status);
           remember(task);
           links.paint();

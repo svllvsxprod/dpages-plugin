@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { context, filesDir } from './core.mjs';
+import { rasterType } from './shared/raster.js';
 import { markdownTools } from './render.js';
 import { descriptionDiff } from './shared/tracker-diff.js';
 import { command } from './cli.mjs';
@@ -14,6 +15,7 @@ import { icons, tools as apps } from './workspace.mjs';
 const tools = [...apps, ...tasks, ...hub, ...comms];
 const boardTools = new Set([
   ...comms.map(tool => tool.name),
+  ...tasks.filter(tool=>tool._meta?.ui?.visibility?.includes('app')).map(tool=>tool.name),
   'dpages_workspace',
   'dpages_ai_balance',
   'dpages_ai_summary',
@@ -82,8 +84,8 @@ async function dispatch(method, params, signal) {
       if (params.uri !== resource.uri) fail(-32002, 'Unknown resource');
       const load = file => readFile(new URL(file, import.meta.url), 'utf8');
       const styles = await Promise.all(['board.css','overview.css','menu.css','detail.css','comms.css'].map(load));
-      const scripts = await Promise.all(['connection.js','menu.js','board.js','overview.js','detail.js','board-tools.js','comms-ui.js'].map(load));
-      scripts.unshift(descriptionDiff.toString(), 'const {renderMarkdown,markdownPreviewRuns,renderPreviewRuns} = (' + markdownTools.toString() + ')();');
+      const scripts = await Promise.all(['connection.js','pictures.js','menu.js','board.js','overview.js','detail.js','board-tools.js','comms-ui.js'].map(load));
+      scripts.unshift(rasterType.toString(), descriptionDiff.toString(), 'const {renderMarkdown,markdownPreviewRuns,renderPreviewRuns} = (' + markdownTools.toString() + ')();');
       const lettering = (await load('assets/lettering.svg')).replace('fill="#201916"', 'fill="currentColor"');
       const fonts = (await Promise.all(['onest','manrope'].map(async name => {
         const data = await readFile(new URL('./assets/'+name+'.woff2',import.meta.url));

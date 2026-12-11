@@ -26,7 +26,7 @@ export function validate(schema, value, path = 'arguments') {
   if (type === 'number' && (!Number.isFinite(value) || value < schema.minimum || value > schema.maximum))
     invalid('число вне диапазона');
   if (type === 'string') {
-    const length = [...value].length;
+    const length = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(value) ? Array.from(value).length : value.length;
     if (length < schema.minLength || length > schema.maxLength) invalid('проверьте длину текста');
     if (schema.pattern && !new RegExp(schema.pattern, 'u').test(value)) invalid('неверный формат');
   }

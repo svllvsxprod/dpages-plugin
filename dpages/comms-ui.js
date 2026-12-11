@@ -6,7 +6,7 @@ async function openComms(section, peer) {
   const page = el('section', null, 'comms-page');
   main.replaceChildren(pageTabs(), page);
   const active = () => page.isConnected && board.user === owner && currentPage === section;
-  let generation = 0, cleanup = () => {};
+  let generation = 0, cleanup = () => {}, richDrafts = false;
   const observer = new MutationObserver(() => {
     if (!page.isConnected) { cleanup(); observer.disconnect(); }
   });
@@ -159,6 +159,7 @@ async function openComms(section, peer) {
     };
     const data = fetched || await invoke('mail_accounts');
     if (!current()) return;
+    richDrafts=data.capabilities?.draftAttachments===true;
     if(data.accounts.length)body.append(entry('Все входящие','Письма из подключённых ящиков',()=>allInbox(data.accounts)));
     for (const account of data.accounts)
       body.append(entry(account.label || account.address,account.address,()=>mailbox(account,'inbox')));
@@ -290,6 +291,26 @@ async function openComms(section, peer) {
           })));
       }));
   }
+  function watchMailbox(id,current,sending=false) {
+    let checking=false;
+    const verifyAccess=async()=>{
+      if(!current() || document.hidden || checking)return;
+      checking=true;
+      try {
+        const data=await invoke('mail_accounts');
+        if(current() && !data.accounts.some(a=>a.id===id && (!sending || a.owned || ['owner','send'].includes(a.access)))) accounts(data);
+      } catch(e) {
+        if(current() && [401,403,404].includes(e.status)) {
+          const {body}=screen('Почта',accounts);
+          body.append(el('p','Доступ к письму закрыт.'));
+        }
+      } finally {checking=false}
+    };
+    const timer=setInterval(verifyAccess,30000);
+    addEventListener('focus',verifyAccess);
+    document.addEventListener('visibilitychange',verifyAccess);
+    cleanup=()=>{clearInterval(timer);removeEventListener('focus',verifyAccess);document.removeEventListener('visibilitychange',verifyAccess)};
+  }
   async function message(account,folder,id,back,canSend,fetched) {
     const reload=()=>message(account,folder,id,back,canSend);
     const {body,current}=screen('Письмо',back,reload);
@@ -302,17 +323,22 @@ async function openComms(section, peer) {
     if(!current())return;
     body.append(el('h2',mail.subject || 'Без темы'),el('small',[mail.from,mail.to,liveTime(mail.date)].filter(Boolean).join(' · ')),el('p',mail.text,'comms-plain'));
     const saved=el('p',null,'comms-status');saved.setAttribute('role','status');body.append(saved);
-    for(const file of mail.attachments || []) body.append(btn('Сохранить '+file.name,()=>{
-      const {body:fields,box,run}=dialog('Сохранить вложение');
-      const [label,path]=field('Имя в папке обмена',false,file.name.split(/[/\\]/).at(-1));
-      fields.append(label,btn('Сохранить файл',()=>run(async()=>{
-        if (!path.value.trim() || !current())return;
-        const result=await invoke('mail_attachment_download',{...args,attachmentId:file.id,destination:path.value.trim()});
-        if(current())saved.textContent='Сохранено · '+result.path;box.close();
-      })));
-    }));
-    const actions=row();
-    if(canSend)actions.append(btn(folder==='drafts'?'Новое письмо из черновика':'Ответить',
+    for(const file of mail.attachments || []) {
+      if(imageCandidate(file)) body.append(inlinePicture(file.name,()=>invoke('mail_attachment_preview',{...args,attachmentId:file.id})));
+      body.append(btn('Сохранить '+file.name,()=>{
+        const {body:fields,box,run}=dialog('Сохранить вложение');
+        const [label,path]=field('Имя в папке обмена',false,file.name.split(/[/\\]/).at(-1));
+        fields.append(label,btn('Сохранить файл',()=>run(async()=>{
+          if (!path.value.trim() || !current())return;
+          const result=await invoke('mail_attachment_download',{...args,attachmentId:file.id,destination:path.value.trim()});
+          if(current())saved.textContent='Сохранено · '+result.path;box.close();
+        })));
+      }));
+    }
+    watchMailbox(account.id,current);
+    const actions=el('div',null,'comms-attachment-actions');
+    if(canSend && folder==='drafts' && !richDrafts) body.append(el('small','Для продолжения черновика со всеми адресатами и вложениями обновите сервер delsteg.'));
+    if(canSend && (folder!=='drafts' || richDrafts))actions.append(btn(folder==='drafts'?'Продолжить черновик':'Ответить',
       ()=>compose(account,reload,{mail,folder,id}),'primary'));
     actions.append(btn('Добавить в задачу',()=>linkTask(args,mail,current)));
     body.append(actions);
@@ -338,35 +364,62 @@ async function openComms(section, peer) {
   }
   function compose(account,back,reply) {
     const {body,current}=screen('Новое письмо',back);
+    watchMailbox(account.id,current,true);
     const isDraft=reply?.folder==='drafts';
     const [toLabel,to]=field('Кому',false,reply ? (isDraft || reply.folder==='sent' ? reply.mail.to : reply.mail.from) : '');
     const subject=reply?.mail.subject || '';
     const [subLabel,sub]=field('Тема письма',false,reply && !isDraft && !/^re:/i.test(subject)?'Re: '+subject:subject);
     const [bodyLabel,input]=field('Текст письма',true,isDraft?reply.mail.text:'');
     const payload=()=>({accountId:account.id,to:to.value.trim(),subject:sub.value,text:input.value});
-    const advanced=el('details'),[ccLabel,cc]=field('Копия'),[bccLabel,bcc]=field('Скрытая копия'),
+    const advanced=el('details'),[ccLabel,cc]=field('Копия',false,isDraft?reply.mail.cc:''),[bccLabel,bcc]=field('Скрытая копия',false,isDraft?reply.mail.bcc:''),
       [fileLabel,files]=field('Файлы из папки обмена, по одному пути в строке',true);
     advanced.append(el('summary','Копии и вложения'),group('div','comms-content',ccLabel,bccLabel,fileLabel));
     const fileList=()=>files.value.split('\n').map(s=>s.trim()).filter(Boolean).map(path=>({path}));
+    const retained=new Map((isDraft?reply.mail.attachments || []:[]).map(f=>[f.id,f]));
+    const retainedList=el('div',null,'dt-picks');
+    for(const file of retained.values()) {
+      const remove=control('Убрать '+file.name,'close',()=>{retained.delete(file.id);item.remove()});
+      const item=group('div','dt-pick',group('div','row',el('span',file.name),remove));
+      if(imageCandidate(file)) item.append(inlinePicture(file.name,()=>invoke('mail_attachment_preview',{
+        accountId:account.id,folder:'drafts',messageId:reply.id,attachmentId:file.id})));
+      retainedList.append(item);
+    }
+    const picked=pickedAttachments('Прикрепить файл к письму');
+    const selectedPaths=el('div');
+    files.onchange=()=>{
+      selectedPaths.replaceChildren();
+      for(const {path} of fileList().slice(0,8)) if(imageCandidate({name:path}))
+        selectedPaths.append(inlinePicture(path.split(/[/\\]/).at(-1),()=>invoke('mail_exchange_preview',{path})));
+    };
+    advanced.append(selectedPaths);
     const key=retryable();
-    const submit=btn('Отправить письмо',()=>{
+    async function collect() {
+      const attachments=[...fileList(),...await picked.encoded()];
+      if(attachments.length+retained.size>8)throw Error('Можно выбрать до восьми файлов.');
+      return {...payload(),...(cc.value.trim()?{cc:cc.value.trim()}:{}),...(bcc.value.trim()?{bcc:bcc.value.trim()}:{}),
+        ...(attachments.length?{attachments}:{}),...(isDraft?{draftSource:{messageId:reply.id,attachmentIds:[...retained.keys()]}}:{})};
+    }
+    const submit=btn('Отправить письмо',async()=>{
       if(!to.value.trim()) {to.focus();return;}
-      const args={...payload(),...(cc.value.trim()?{cc:cc.value.trim()}:{}),...(bcc.value.trim()?{bcc:bcc.value.trim()}:{}),
-        ...(fileList().length?{attachments:fileList()}:{}),...(reply && !isDraft ? {replyToId:reply.id,replyFolder:reply.folder} : {})};
+      const args={...await collect(),...(reply && !isDraft ? {replyToId:reply.id,replyFolder:reply.folder} : {})};
+      const names=[...retained.values(),...(args.attachments||[])].map(f=>f.name || f.path);
       const {body:fields,box,run}=dialog('Подтвердить отправку');
       fields.append(el('b',args.subject || 'Без темы'),el('p','Кому · '+args.to),
         ...(args.cc?[el('p','Копия · '+args.cc)]:[]),...(args.bcc?[el('p','Скрытая копия · '+args.bcc)]:[]),
-        ...(args.attachments?[el('p','Вложения · '+args.attachments.map(f=>f.path).join(', '))]:[]),
+        ...(names.length?[el('p','Вложения · '+names.join(', '))]:[]),
         btn('Подтвердить отправку',()=>run(async()=>{
           if(!current()) {box.close();return;}
-          await invoke('mail_send',{...args,requestId:key(args),confirmed:true});
+          await invoke(picked.files.length?'mail_send_with_files':'mail_send',{...args,requestId:key(args),confirmed:true});
           box.close();if(current())await mailbox(account,'sent');
         }),'primary'));
     },'primary');
-    body.append(el('small',account.address),toLabel,subLabel,bodyLabel,advanced,row(btn('Сохранить черновик',async()=>{
-      if(cc.value.trim()||bcc.value.trim()||fileList().length)throw Error('В черновике можно сохранить только основного получателя, тему и текст.');
-      await invoke('mail_draft',payload());if(current())await mailbox(account,'drafts');
-    }),submit));
+    body.append(el('small',account.address),toLabel,subLabel,bodyLabel,retainedList,picked.node,advanced,
+      group('div','comms-attachment-actions',btn('Сохранить черновик',async()=>{
+        const args=await collect();
+        if(!richDrafts && (args.cc||args.bcc||args.attachments||args.draftSource))throw Error('Обновите сервер delsteg для сохранения черновика с адресатами и файлами.');
+        await invoke(picked.files.length?'mail_draft_with_files':'mail_draft',args);
+        if(current())await mailbox(account,'drafts');
+      }),submit));
   }
   return section==='chat' ? people(peer) : accounts();
 }

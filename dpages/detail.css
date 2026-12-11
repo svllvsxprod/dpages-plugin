@@ -548,3 +548,14 @@ dp-picture img, .dt-gallery img { display:block; width:auto; height:auto; max-wi
 .dt-edit-comment{display:grid;gap:8px;min-width:0}
 .dt-edit-comment textarea{width:100%;min-height:7rem}
 .dt-message>.row{gap:4px}
+.dt-attach { width:42px; height:42px; padding:10px; border-radius:50%; }
+.dt-attach svg { width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; }
+.dt-picks:not(:empty), .dt-pick-group { display:grid; gap:8px; min-width:0; }
+.dt-pick span { overflow-wrap:anywhere; }
+.dt-pick-group [role=status]:empty, .dt-picks:empty { display:none; }
+.dt-compose-inline { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; }
+.dt-compose-inline > textarea { grid-column:1 / -1; width:100%; min-height:65px; resize:vertical; }
+.dt-compose-inline .dt-pick-group { display:contents; }
+.dt-compose-inline .dt-pick-group :is(.dt-picks,[role=status]) { grid-column:1 / -1; order:1; }
+.dt-compose-inline .dt-pick-group [role=status]:not(:empty) { order:2; }
+.dt-compose-inline .dt-attach, .dt-compose-inline > button { order:3; min-height:42px; }

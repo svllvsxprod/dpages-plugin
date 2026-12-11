@@ -1,4 +1,6 @@
 // Private correspondence is fetched on demand. The ordinary workspace snapshot contains no mail or chat data.
+import { rasterType } from './shared/raster.js';
+import { pickedFile, pickedBytes } from './picked-files.mjs';
 import { basename } from 'node:path';
 
 export const scopeLabels = {
@@ -85,27 +87,56 @@ tool('mail_messages','mail.read','List a folder in a joined mailbox, preserving 
   {accountId:id,folder,before:id},['accountId','folder'],(a,ctx)=>ctx.api(account(a)+'/messages'+query({folder:a.folder,before:a.before})),{read:true});
 tool('mail_get','mail.read','Read one selected message and attachment metadata without downloading any files.',
   messageFields,fields(messageFields),(a,ctx)=>ctx.api(message(a)+query({folder:a.folder})),{read:true});
+tool('mail_attachment_preview','mail.read','Show a verified raster in the active message. Image bytes stay within the embedded app.',
+  {...messageFields,attachmentId:id},[...fields(messageFields),'attachmentId'],async (a,ctx)=>{
+    const bytes=await ctx.api(message(a)+'/attachments/'+segment(a.attachmentId)+query({folder:a.folder,preview:1}),{binary:true});
+    const mime=rasterType(bytes);
+    if(!mime)throw Error('Предпросмотр недоступен.');
+    await ctx.requireCommsScope('mail.read');
+    return 'data:'+mime+';base64,'+bytes.toString('base64');
+  },{read:true,appOnly:true});
+tool('mail_exchange_preview','mail.send','Preview a selected image from the local exchange directory in the active compose field.',
+  {path:id},['path'],async (a,ctx)=>{
+    const bytes=await ctx.upload(a.path,16*1024*1024);
+    const mime=rasterType(bytes);
+    if(!mime)throw Error('Предпросмотр недоступен.');
+    await ctx.requireCommsScope('mail.send');
+    return 'data:'+mime+';base64,'+bytes.toString('base64');
+  },{read:true,appOnly:true});
 tool('mail_attachment_download','mail.read','Save one explicitly requested attachment to a new file in the local exchange directory.',
   {...messageFields,attachmentId:id,destination:id},[...fields(messageFields),'attachmentId','destination'],async (a,ctx)=>{
     const data=await ctx.api(message(a)+'/attachments/'+segment(a.attachmentId)+query({folder:a.folder}),{binary:true});
     return {path:await ctx.save(a.destination,data)};
   });
-tool('mail_draft','mail.send','Save a mail draft. This does not deliver a message.',
-  {accountId:id,...envelope},['accountId',...fields(envelope)],
-  ({accountId,...draft},ctx)=>post(ctx,account({accountId})+'/draft',draft));
-tool('mail_send','mail.send','Send only after explicit user authorization of recipients, content and any attachments. Reuse requestId when checking a retry; uncertain delivery requires checking Sent before any new request.',
-  {accountId:id,...envelope,cc:envelope.to,bcc:envelope.to,replyToId:id,replyFolder:folder,
-    attachments:{type:'array',items:attachment,maxItems:8},requestId,confirmed},
-  ['accountId',...fields(envelope),'requestId','confirmed'],async ({accountId,confirmed,attachments=[],...mail},ctx)=>{
-    const files=[];
-    let remaining=16*1024*1024;
-    for (const {path,name,mime} of attachments) {
-      const bytes=await ctx.upload(path,remaining);
-      remaining-=bytes.length;
-      files.push({name:name||basename(path),mime:mime||'application/octet-stream',data:bytes.toString('base64')});
-    }
-    return post(ctx,account({accountId})+'/send',{...mail,attachments:files});
-  });
+const draftSource=object({messageId:id,attachmentIds:{type:'array',items:id,maxItems:8,uniqueItems:true}},['messageId','attachmentIds']);
+const composeFields={accountId:id,...envelope,cc:envelope.to,bcc:envelope.to,draftSource,
+  attachments:{type:'array',items:attachment,maxItems:8}};
+async function composeMessage(action,{accountId,confirmed,attachments=[],...mail},ctx) {
+  let remaining=16*1024*1024;
+  const files=[];
+  if(mail.draftSource)await ctx.requireCommsScope('mail.read');
+  if((mail.draftSource?.attachmentIds.length || 0)+attachments.length>8)throw Error('Можно выбрать до восьми файлов.');
+  for (const file of attachments) {
+    const {path,name,mime}=file;
+    const bytes=Object.hasOwn(file,'data') ? pickedBytes(file,remaining) : await ctx.upload(path,remaining);
+    remaining-=bytes.length;
+    files.push({name:name||basename(path),mime:mime||'application/octet-stream',data:bytes.toString('base64')});
+  }
+  const full=mail.draftSource || (action==='draft' && (mail.cc || mail.bcc || files.length));
+  const payload=files.length || action==='send' ? {...mail,attachments:files} : mail;
+  return post(ctx,account({accountId})+(full?'/compose/':'/')+action,payload);
+}
+tool('mail_draft','mail.send','Save a mail draft with selected files, copies, and retained attachments from a draft in this mailbox.',
+  composeFields,['accountId',...fields(envelope)],(a,ctx)=>composeMessage('draft',a,ctx));
+tool('mail_send','mail.send','Send only after explicit user authorization of recipients, content and attachments. Reuse requestId for the same message. Check Sent if delivery is uncertain.',
+  {...composeFields,replyToId:id,replyFolder:folder,requestId,confirmed},
+  ['accountId',...fields(envelope),'requestId','confirmed'],(a,ctx)=>composeMessage('send',a,ctx));
+for(const base of tools.filter(t=>['dpages_mail_send','dpages_mail_draft'].includes(t.name))) {
+  tools.push({...base,name:base.name+'_with_files',_meta:{ui:{visibility:['app']}},
+    inputSchema:object({...base.inputSchema.properties,inApp:{type:'boolean',const:true},
+      attachments:{type:'array',maxItems:8,items:{oneOf:[attachment,pickedFile]}}},
+    [...base.inputSchema.required,'inApp','expectedOrigin','expectedUser','attachments'])});
+}
 tool('mail_link_task','mail.share','Post only the user-selected excerpt and explicitly selected attachment IDs as a normal comment visible to task readers. Confirm the target and disclosure.',
   {...messageFields,taskId:id,text:{...text,maxLength:32000},attachmentIds:{type:'array',items:id,maxItems:8,uniqueItems:true},requestId,confirmed},
   [...fields(messageFields),'taskId','text','requestId','confirmed'],({accountId,messageId,confirmed,...body},ctx)=>post(ctx,message({accountId,messageId})+'/link-task',body));

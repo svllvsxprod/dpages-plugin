@@ -21,3 +21,7 @@
 .comms-content details summary{cursor:pointer;min-height:38px;padding-block:8px;color:var(--muted)}
 .comms-content,.comms-field,.comms-list{grid-template-columns:minmax(0,1fr)}
 .comms-content>.row{min-width:0}
+.comms-content { container-type:inline-size; }
+.comms-attachment-actions { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:8px; }
+.comms-attachment-actions button { min-width:0; text-align:center; }
+@container (max-width:380px) { .comms-attachment-actions { grid-auto-flow:row; } }

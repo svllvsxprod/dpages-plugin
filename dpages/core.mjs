@@ -171,7 +171,7 @@ async function filePath(input) {
   return join(parent, basename(path));
 }
 
-export async function upload(input, maxBytes) {
+export async function upload(input, maxBytes, sizeError = 'Превышен допустимый размер файла.') {
   const path = await filePath(input);
   const info = await lstat(path);
   if (!info.isFile() || info.nlink !== 1) throw new Error('Выберите обычный файл без ссылок.');
@@ -181,9 +181,9 @@ export async function upload(input, maxBytes) {
     if (actual.ino !== info.ino || actual.dev !== info.dev || !actual.isFile())
       throw new Error('Файл изменился, выберите его заново.');
     if (!Number.isSafeInteger(maxBytes) || actual.size > maxBytes)
-      throw new Error('Превышен допустимый размер файла.');
+      throw new Error(sizeError);
     const data = await file.readFile();
-    if (data.length > maxBytes) throw new Error('Превышен допустимый размер файла.');
+    if (data.length > maxBytes) throw new Error(sizeError);
     return data;
   } finally {
     await file.close();
@@ -219,7 +219,9 @@ export async function request(path, token, { method = 'GET', body, binary = fals
   const headers = { Origin: origin };
   if (token) headers.Cookie = cookieName + '=' + token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const timeout = AbortSignal.timeout(90_000);
+  const transferringDocument = (url.pathname === '/api/documents' || url.pathname.startsWith('/api/documents/'))
+    && (binary || body?.envelopeBase64 !== undefined);
+  const timeout = AbortSignal.timeout(transferringDocument ? 300_000 : 90_000);
   let response;
   try {
     response = await fetch(url, {

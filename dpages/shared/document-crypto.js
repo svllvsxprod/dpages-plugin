@@ -1,6 +1,7 @@
 // V1 wire format: 8 magic bytes, a 96-bit IV, then AES-GCM ciphertext and its 128-bit tag.
 const magic = new TextEncoder().encode('DPH-DOC1');
-export const maxDocumentSize = 8 * 1024 * 1024;
+export const maxDocumentSize = 50 * 1024 * 1024;
+export const documentSizeError = 'Максимальный размер документа — 50 МБ.';
 export const documentOverhead = 36;
 export const documentVersion = 1;
 export const fallbackMime = 'application/octet-stream';
@@ -20,7 +21,7 @@ function algorithm(info, iv) {
 }
 export async function sealDocument(key, info, plain) {
   if (plain.byteLength !== info.size || info.size < 1 || info.size > maxDocumentSize || !validDocumentId.test(info.id)) {
-    throw new Error('Проверьте файл. Максимальный размер — 8 МиБ.');
+    throw new Error(info.size > maxDocumentSize ? documentSizeError : 'Проверьте выбранный файл.');
   }
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encrypted = new Uint8Array(await crypto.subtle.encrypt(algorithm(info, iv), key, plain));
@@ -39,7 +40,12 @@ export async function unsealDocument(key, info, envelope) {
   }
 }
 export function encodeEnvelope(bytes) {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(binary);
+  if (bytes.toBase64) return bytes.toBase64();
+  // Older engines: encode whole Base64 triplets without building a second full binary string.
+  const chunk = 3 * 2048;
+  let encoded = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    encoded += btoa(String.fromCharCode(...bytes.subarray(i, i + chunk)));
+  }
+  return encoded;
 }

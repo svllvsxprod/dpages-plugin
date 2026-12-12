@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { defaultSplitMode, isArchiveGroup, settlementGroups } from './shared/finance-groups.js';
 import { paidAmounts, projectedBalance, totals } from './shared/finance.js';
-import { documentVersion, fallbackMime, maxDocumentSize, sealDocument, unsealDocument } from './shared/document-crypto.js';
+import { documentSizeError, documentVersion, fallbackMime, maxDocumentSize, sealDocument, unsealDocument } from './shared/document-crypto.js';
 import { decryptRecord, encryptRecord, newRecordId } from './shared/vault-crypto.js';
 import { publishStatuses } from './shared/client-stage-model.js';
 
@@ -106,7 +106,7 @@ async function saveDocument(args,ctx) {
     mime:args.mime ?? (args.inputPath ? fallbackMime : previous.mime),revision:args.revision};
   if (args.inputPath || ['filename','mime','projectId'].some(k=>info[k]!==previous[k])) {
     const key = await ctx.vaultKey();
-    const plain = args.inputPath ? await ctx.upload(args.inputPath,maxDocumentSize) : await readDocument(ctx,previous,key);
+    const plain = args.inputPath ? await ctx.upload(args.inputPath,maxDocumentSize,documentSizeError) : await readDocument(ctx,previous,key);
     try {
       info.size = plain.length;
       info.encryption = documentVersion;
@@ -116,8 +116,8 @@ async function saveDocument(args,ctx) {
   return previous ? put(ctx,'/api/documents/'+segment(info.id),info) : post(ctx,'/api/documents',info);
 }
 const documentFields = {title,projectId,inputPath,filename:str,mime:str};
-tool('document_create','Encrypt and upload a local file (up to 8 MiB). Requires unlocked vault.',documentFields,['inputPath'],saveDocument,'create');
-tool('document_update','Rename, move or replace a document. Moving and changing file metadata re-encrypt locally.',
+tool('document_create','Encrypt and upload a local file (up to 50 MiB). Requires unlocked vault.',documentFields,['inputPath'],saveDocument,'create');
+tool('document_update','Rename, move or replace a document (up to 50 MiB). Moving and changing file metadata re-encrypt locally.',
   {id,revision,...documentFields},['id','revision'],saveDocument);
 tool('document_download','Decrypt one document to a private local file. Requires unlocked vault.',{id,outputPath},['id','outputPath'],async (args,ctx)=>{
   const bytes = await readDocument(ctx,await get(ctx,'documents',args),await ctx.vaultKey());

@@ -2,7 +2,9 @@
 const displayKey=()=>{const host=new URL(board.url).origin;return 'dpages.display.'+(host==='https://dpages.top'?'':host+'.')+board.user};
 let optionsOpen=false,assignedTo='',priorityFilter='',stateFilter='';
 const priorityLabels={urgent:'Срочный',high:'Высокий',normal:'Обычный',low:'Низкий',none:'Без приоритета'};
-const stateLabels={active:'Активные',today:'На сегодня',soon:'Ближайшие 3 дня',todo:'В планах',doing:'В работе',review:'На проверке',done:'Готово',blocked:'Ждут выполнения',late:'Просрочены'};
+const stateLabels={active:'Активные',today:'На сегодня',soon:'Ближайшие 3 дня',
+  ...Object.fromEntries(Object.entries(stages).filter(([id])=>id!=='backlog').map(([id,[label]])=>[id,label])),
+  blocked:'Ждут выполнения',late:'Просрочены'};
 let preferences,activeTags=[],tagMode="any",favoritesOnly=false;
 function loadPreferences(){
   const defaults={sort:'created',direction:'desc',hide:false};

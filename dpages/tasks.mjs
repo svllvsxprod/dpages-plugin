@@ -48,7 +48,13 @@ const attachments = {
     mime: string('Media type'),
   }),
 };
-const status = { type: 'string', description: 'backlog = ideas without a commitment, todo = planned (default for new tasks).', enum: ['backlog', 'todo', 'doing', 'review', 'done'] };
+const activeStages = ['todo', 'doing', 'review'];
+export const activeTask = task => activeStages.includes(task.status);
+const status = {
+  type: 'string',
+  description: 'backlog = unplanned, todo = planned (default), paused = on hold, cancelled = cancelled. Only done completes a prerequisite.',
+  enum: ['backlog', ...activeStages, 'done', 'paused', 'cancelled'],
+};
 const priority = { type: 'string', enum: ['none', 'low', 'normal', 'high', 'urgent'] };
 const projectId = { type: ['string', 'null'], description: 'Project ID, or null for no project.' };
 const parentId = { ...id, type: ['string', 'null'], description: 'Direct parent task ID in the same project. Listing a specific parent returns children oldest first. Use null for a root task. Creation inherits the parent project when omitted.' };
@@ -268,7 +274,7 @@ export const tools = [
       ...page,
       assignee: string('Team username, or empty string for unassigned.'),
       dueBefore: string('Only deadlines strictly before YYYY-MM-DD.'),
-      openOnly: { type: 'boolean', description: 'Exclude done tasks and unplanned backlog items.' },
+      openOnly: { type: 'boolean', description: 'Only planned, in-progress and review tasks.' },
     },
     [],
     async (a, ctx) => {
@@ -308,7 +314,7 @@ export const tools = [
             (a.projectId === undefined || t.projectId === a.projectId) &&
             (!a.status || t.status === a.status) &&
             (!a.priority || t.priority === a.priority) &&
-            (!a.openOnly || (t.status !== 'done' && t.status !== 'backlog')) &&
+            (!a.openOnly || activeTask(t)) &&
             (!a.dueBefore || (t.dueDate && t.dueDate < a.dueBefore)) &&
             (a.assignee === undefined || (a.assignee ? people.includes(a.assignee) : !people.length)) &&
             (String(t.number) === number || matches(search, t.title, t.description, projects.get(t.projectId)?.title, ...people, ...(t.tags ?? []), ...t.checklist.map(i => i.text)))

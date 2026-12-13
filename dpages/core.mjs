@@ -216,7 +216,7 @@ export async function request(path, token, { method = 'GET', body, binary = fals
   if (url.origin !== origin || !url.pathname.startsWith('/api/') || url.username || url.password) {
     throw new Error('Ожидается адрес API текущего хаба.');
   }
-  const headers = { Origin: origin };
+  const headers = { Origin: origin, 'X-Delsteg-Task-Statuses': '2' };
   if (token) headers.Cookie = cookieName + '=' + token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const transferringDocument = (url.pathname === '/api/documents' || url.pathname.startsWith('/api/documents/'))

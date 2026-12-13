@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import { markdownTools } from './render.js';
+import { activeTask } from './tasks.mjs';
 
 const { markdownPreviewRuns } = markdownTools();
 
@@ -136,7 +137,7 @@ export const tools = [{
     });
     const url = ctx.origin + '/#tracker';
     const backlog = tasks.filter(t=>t.status==='backlog').length;
-    const open = tasks.filter(t=>t.status!=='done'&&t.status!=='backlog').length;
+    const open = tasks.filter(activeTask).length;
     const landing=view==='overview'&&!home?'tracker':view;
     const pageUrl=home?ctx.origin+'/#home':ctx.origin+'/#'+landing;
     const titles={overview:'Главная',mail:'Почта',chat:'Чат'};

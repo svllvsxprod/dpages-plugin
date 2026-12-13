@@ -11,7 +11,11 @@
 <script>
 'use strict';
 const $=s=>document.querySelector(s), main=$('main'), pending=new Map();
-const stages={backlog:['Бэклог','#9284ad'],todo:['В планах','#9a99aa'],doing:['В работе','#c28811'],review:['На проверке','#926ad4'],done:['Готово','#21845d']};
+const stages={
+  backlog:['Бэклог','#9284ad'],todo:['В планах','#9a99aa'],doing:['В работе','#c28811'],
+  review:['На проверке','#926ad4'],done:['Готово','#21845d'],
+  paused:['Приостановлено','#5483cb'],cancelled:['Отменено','#bf5264']
+};
 let seq=0,board,filter='',query='',detail,busy=false,tornDown=false;
 // Follow the host unless this user explicitly pins a palette. Some MCP
 // hosts provide an opaque frame without storage, so the live choice must
@@ -131,7 +135,7 @@ addEventListener('message',e=>{
   }
 });
 async function initializeFrame(){
-  const result=await rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.10.3'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'});
+  const result=await rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.10.4'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'});
   if(tornDown)return;
   connection.ready();
   applyTheme(result.hostContext);

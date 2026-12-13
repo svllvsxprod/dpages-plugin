@@ -39,6 +39,7 @@ const collapsed=new Map();
 function control(label,glyph,action,cls=''){
   const b=btn('',action,cls);b.title=label;b.setAttribute('aria-label',label);b.append(icon(glyph));return b;
 }
+const isActiveStage=status=>['todo','doing','review'].includes(status);
 function taskCard(t,project,index,children){
   const card=btn('',()=>read(t.id),'card');
   const symbol=el('span',t.projectId?Array.from(project)[0]?.toLocaleUpperCase():'','project-symbol');
@@ -76,7 +77,7 @@ function taskCard(t,project,index,children){
   if(pending.length)badge('wait','Ожидает '+pending.length,'Ожидает выполнения '+pending.map(p=>'№'+p.number+' '+p.title).join(', '));
   if(t.dueDate){
     const due=new Date(t.dueDate+'T00:00:00'),now=new Date();now.setHours(0,0,0,0);
-    const late=due<now&&t.status!=='done'&&t.status!=='backlog';
+    const late=due<now&&isActiveStage(t.status);
     const label=due.getTime()===now.getTime()?'Сегодня':due.toLocaleDateString('ru',{day:'numeric',month:'short',...(due.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});
     const when=group('span',late?'late':'',icon('calendar'),label);when.title=(late?'Просрочено · ':'Срок · ')+t.dueDate;meta.append(when);
   }
@@ -153,7 +154,7 @@ function show(data){
     applied.firstChild.textContent=selected.join(' · ');
     applied.hidden=!selected.length&&!filter&&!needle&&!mine;
     const matchesState=t=>{
-      const active=['todo','doing','review'].includes(t.status);
+      const active=isActiveStage(t.status);
       if(stateFilter==='active')return active;
       if(stateFilter==='blocked')return active&&t.dependsOn?.some(id=>index.has(id)&&index.get(id).status!=='done');
       if(stateFilter==='late')return active&&t.dueDate&&t.dueDate<today;
@@ -182,8 +183,9 @@ function show(data){
       return;
     }
     for(const [key,[label,color]] of Object.entries(stages)){
-      if(key==='backlog')continue;
+      if(key==='backlog'||(Object.hasOwn(stages,stateFilter)&&stateFilter!==key))continue;
       const tasks=visible.filter(t=>t.status===key);
+      if(!tasks.length && (key==='paused'||key==='cancelled'))continue;
       const col=el('section',null,'lane');col.dataset.stage=key;col.style.setProperty('--dot',color);
       const body=el('div',null,'stack');body.id='lane-'+key;
       const toggle=btn('',()=>{collapsed.set(key,!body.hidden);fold()},'lane-title');

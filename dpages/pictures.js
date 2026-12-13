@@ -69,13 +69,26 @@ function pickedAttachments(label, initialCount=0, onChange) {
       list.append(item);
     }
   }
-  input.onchange=()=>{
-    const next=[...files,...input.files];input.value='';notice.textContent='';
+  function add(selected) {
+    const next=[...files,...selected];notice.textContent='';
     if(next.length+(typeof initialCount==='function'?initialCount():initialCount)>8 || next.reduce((n,f)=>n+f.size,0)>16*1024*1024) {
       notice.textContent='Можно прикрепить до восьми файлов общим размером до 16 МБ.';return;
     }
     files=next;draw();onChange?.();
-  };
-  return {node:group('div','dt-pick-group',input,attach,notice,list),get files(){return files},clear(){files=[];draw();onChange?.()},
+  }
+  input.onchange=()=>{add(input.files);input.value=''};
+  function acceptDrops(field) {
+    // A file drag can also carry text/plain containing its local path.
+    for(const type of ['dragover','drop'])field.addEventListener(type,event=>{
+      const transfer=event.dataTransfer;
+      if(!transfer || (!transfer.types.includes('Files') && !transfer.files.length))return;
+      event.preventDefault();
+      event.stopPropagation();
+      if(type==='dragover'){transfer.dropEffect='copy';return}
+      if(!transfer.files.length){notice.textContent='Не удалось прочитать файл. Выберите его через скрепку.';return}
+      add(transfer.files);
+    });
+  }
+  return {node:group('div','dt-pick-group',input,attach,notice,list),acceptDrops,get files(){return files},clear(){files=[];notice.textContent='';draw();onChange?.()},
     async encoded(){return Promise.all(files.map(async file=>({name:file.name,mime:file.type || 'application/octet-stream',data:(await dataUrl(file)).split(',')[1]})))}};
 }

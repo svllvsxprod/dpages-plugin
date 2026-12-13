@@ -208,6 +208,14 @@ button.primary {background:var(--brand);color:var(--brand-ink);border-radius:9px
 .lane[data-stage=doing] .dot {background:linear-gradient(90deg,var(--dot) 50%,transparent 50%)}
 .lane[data-stage=done] .dot {border-color:var(--dot);background:var(--dot);color:white}
 .lane[data-stage=done] .dot::before {content:"✓";font:700 10px/1 system-ui}
+.lane:is([data-stage=paused],[data-stage=cancelled]) .dot {border-color:var(--dot);color:var(--dot)}
+.lane[data-stage=paused] .dot::before {content:"";width:2px;height:6px;border-inline:2px solid}
+.lane[data-stage=cancelled] .dot::before {content:"×";font:700 11px/1 system-ui}
+.board > .lane:only-child {grid-column:1/-1}
+@media(min-width:1000px){
+  .board:not(.as-list) > .lane:nth-child(n+5) {grid-column:span 2}
+  .board:not(.as-list) > .lane:nth-child(5):last-child {grid-column:1/-1}
+}
 .stack:not([hidden]) {gap:0}
 .empty-stage {border:0;padding:16px;font-size:13px}
 .card {

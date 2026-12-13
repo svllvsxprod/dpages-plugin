@@ -276,6 +276,7 @@ const { create, read, leaveTask, richText } = (() => {
     function editOwn(c) {
       const editor = input('Изменить комментарий', c.text, 32000, true);
       const picked=pickedAttachments('Прикрепить файл к изменённому комментарию',(c.attachments||[]).length);
+      picked.acceptDrops(editor);
       const cancel = btn('Отмена', () => { edits.delete(c.id); paint(); });
       const save = btn('Сохранить комментарий', async () => {
         const text=editor.value.trim();
@@ -304,6 +305,7 @@ const { create, read, leaveTask, richText } = (() => {
       count = el('span', null, 'dt-count');
     const draft = input('Комментарий · @участник', '', 32000, true);
     const picked=pickedAttachments('Прикрепить файл к комментарию');
+    picked.acceptDrops(draft);
     const reply = el('div', null, 'dt-reply');
     let replyTo = null,
       requestId = crypto.randomUUID();
@@ -645,6 +647,7 @@ const { create, read, leaveTask, richText } = (() => {
     const versions = task ? history(task.id) : null;
     const view = el('div', null, 'dt-summary');
     const picked=pickedAttachments('Прикрепить файл к задаче',task?.attachments?.length || 0);
+    picked.acceptDrops(desc);
     const editor = group('div', 'dt-editor', field('Описание · Markdown', desc),picked.node);
     const heading = el('h2');
     const rename = action('Сохранить название', 'check', async () => {

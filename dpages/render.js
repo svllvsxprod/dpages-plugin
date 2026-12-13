@@ -150,16 +150,28 @@ const inline = new Set(['strong', 'em', 'del', 'code', 'span', 'a']);
 function plain(tag, attrs, ...children) {
   return children.flat(Infinity).join('') + (inline.has(tag) ? '' : ' ');
 }
-function parse(source, members, h, found, attachment, preview = false) {
-  const names = new Map(members.map(name => [name.toLowerCase(), name]));
+const mentionPattern = /(?<![\p{L}\p{N}_@/\\])@([\p{L}\p{N}_-]+)/gu;
+function memberIndex(members) {
+  const names = new Map();
+  for (const name of members) {
+    const key = name.toLowerCase();
+    names.set(key, names.has(key) && names.get(key) !== name ? null : name);
+  }
+  return names;
+}
+function parse(source, members, h, found, attachment, preview = false, onMention) {
+  const names = memberIndex(members);
   function withMentions(text) {
     const parts = [];
     let cursor = 0;
-    for (const match of text.matchAll(/(?<![\p{L}\p{N}_@/\\])@([\p{L}\p{N}_-]+)/gu)) {
+    for (const match of text.matchAll(mentionPattern)) {
       const name = names.get(match[1].toLowerCase());
       if (!name) continue;
       found?.add(name);
-      parts.push(text.slice(cursor, match.index), h('span', { class: 'md-mention', title: name }, match[0]));
+      const props = { class: 'md-mention', title: name };
+      parts.push(text.slice(cursor, match.index), onMention
+        ? h('button', { ...props, type: 'button', 'aria-haspopup': 'menu', onClick: event => onMention(event, name) }, '@' + name)
+        : h('span', props, '@' + name));
       cursor = match.index + match[0].length;
     }
     return [...parts, text.slice(cursor)];
@@ -219,6 +231,25 @@ function mentionedUsers(text, members = []) {
   const found = new Set();
   if (text?.includes('@')) parse(text, members, plain, found);
   return [...found];
+}
+// Ask the Markdown parser which occurrences are prose. Distinct markers keep
+// offsets in the unmodified source even when the same login also occurs in code.
+function mentionRanges(text, members = []) {
+  if (!text.includes('@')) return [];
+  const names = memberIndex(members);
+  const candidates = new Map();
+  let marker = 'mduser', salt = 0;
+  const lower = text.toLowerCase();
+  while (lower.includes(marker)) marker = 'mduser' + (++salt) + 'x';
+  const marked = text.replace(mentionPattern, (raw, login, start) => {
+    const name = names.get(login.toLowerCase());
+    if (!name) return raw;
+    const key = marker + candidates.size;
+    candidates.set(key, { start, end: start + raw.length, name });
+    return '@' + key;
+  });
+  if (!candidates.size) return [];
+  return mentionedUsers(marked, [...candidates.keys()]).map(key => candidates.get(key));
 }
 function markdownExcerpt(text) {
   return parse(text, [], plain).replace(/\s+/g, ' ').trim();
@@ -297,9 +328,142 @@ function markdownPreview(ctx, text) {
   return renderPreviewRuns(ctx.h, markdownPreviewRuns(text, { links: true }), true);
 }
 function renderMarkdown(ctx, text, attachment) {
-  return parse(text, ctx.members || [], ctx.h, undefined, attachment);
+  return parse(text, ctx.members || [], ctx.h, undefined, attachment, false, ctx.onMention);
 }
 
 
-return { renderMarkdown, markdownPreviewRuns, renderPreviewRuns };
+function mentionsForPrefix(members, prefix) {
+  const query = prefix.toLowerCase();
+  return members.filter(name => name.toLowerCase().startsWith(query));
+}
+
+// Before the closing delimiter is typed, Markdown still treats an unfinished
+// code span or link as ordinary text. Don't rewrite its contents while typing.
+function pendingMarkup(text, offset) {
+  const before = text.slice(text.lastIndexOf('\n', offset) + 1, offset);
+  return (before.match(/(?<!\\)`+/g) || []).length % 2 === 1 ||
+    before.lastIndexOf('[') > before.lastIndexOf(']') || before.lastIndexOf('](') > before.lastIndexOf(')') ||
+    /^(?:https?:\/\/|www\.)/i.test(before.match(/\S*$/u)[0]);
+}
+function mentionAt(text, cursor, markdown = true) {
+  const match = text.slice(0, cursor).match(/(?<![\p{L}\p{N}_@/\\])@([\p{L}\p{N}_-]*)$/u);
+  if (!match || pendingMarkup(text, match.index)) return null;
+  const from = match.index;
+  const to = cursor + text.slice(cursor).match(/^[\p{L}\p{N}_-]*/u)[0].length;
+  if (markdown) {
+    // Probe exactly this occurrence, including an empty @, through the same
+    // parser as notifications. Another valid mention elsewhere isn't enough.
+    const probe = text.slice(0, from) + '@mention' + text.slice(to);
+    if (!mentionRanges(probe, ['mention']).some(r => r.start === from)) return null;
+  }
+  return { from, to, prefix: match[1] };
+}
+function mentionChanges(text, members) {
+  if (!text.includes('@')) return [];
+  // Avoid parsing a long description on every keystroke when all known
+  // mentions already have the correct spelling.
+  const names = memberIndex(members);
+  for (const [, login] of text.matchAll(mentionPattern)) {
+    const canonical = names.get(login.toLowerCase());
+    if (canonical && login !== canonical) return mentionRanges(text, members).filter(({ start, end, name }) =>
+      text.slice(start + 1, end) !== name && !pendingMarkup(text, start));
+  }
+  return [];
+}
+function mentionText(text, from, to, name) {
+  const space = from && /[\p{L}\p{N}_@/\\-]$/u.test(text.slice(0, from)) ? ' ' : '';
+  return space + '@' + name + (/^[\s.,:;!?…)\]}»]/u.test(text.slice(to)) ? '' : ' ');
+}
+
+let nextEditor = 0;
+function mentionControls(ctx, field, getRich = () => null) {
+  const { h, members } = ctx;
+  const id = 'md-options-' + (++nextEditor);
+  const menu = h('div', { id, class: 'md-options', role: 'listbox', 'aria-label': 'Участники', hidden: true });
+  let active = 0, choices = [];
+  const input = () => getRich()?.input || field;
+  function close() {
+    menu.hidden = true;
+    input().removeAttribute('aria-activedescendant');
+  }
+  function insertMention(login, complete = false) {
+    const name = members.find(n => n === login);
+    if (!name || field.disabled || field.readOnly) return;
+    const rich = getRich();
+    if (rich) rich.select(name, complete);
+    else {
+      const { value, selectionStart, selectionEnd } = field;
+      const range = complete && selectionStart === selectionEnd && mentionAt(value, selectionEnd);
+      const { from, to } = range || { from: selectionEnd, to: selectionEnd };
+      const text = mentionText(value, from, to, name);
+      field.focus({ preventScroll: true });
+      if (field.maxLength >= 0 && value.length + text.length - (to - from) > field.maxLength) {
+        field.setCustomValidity('Превышен лимит в ' + field.maxLength + ' символов.');
+        field.reportValidity();
+        field.setCustomValidity('');
+        return;
+      }
+      field.setRangeText(text, from, to, 'end');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    close();
+  }
+  function highlight() {
+    Array.from(menu.children).forEach((option,i) => option.setAttribute('aria-selected', String(i === active)));
+    input().setAttribute('aria-activedescendant', id + '-' + active);
+    const item = menu.children[active];
+    if (item.offsetTop < menu.scrollTop) menu.scrollTop = item.offsetTop;
+    else if (item.offsetTop + item.offsetHeight > menu.scrollTop + menu.clientHeight)
+      menu.scrollTop = item.offsetTop + item.offsetHeight - menu.clientHeight;
+  }
+  function offer(prefix) {
+    if (prefix == null) return close();
+    choices = mentionsForPrefix(members, prefix);
+    if (!choices.length) return close();
+    active = 0;
+    menu.replaceChildren(...choices.map((name, i) => h('button', {
+      type: 'button', id: id + '-' + i, role: 'option', tabindex: -1,
+      onMouseDown: e => e.preventDefault(), onClick: () => insertMention(name, true)
+    }, '@' + name)));
+    menu.hidden = false;
+    highlight();
+  }
+  function suggest() {
+    if (field.selectionStart !== field.selectionEnd) return close();
+    offer(mentionAt(field.value, field.selectionStart)?.prefix);
+  }
+  function keydown(e) {
+    if (e.isComposing || menu.hidden) return;
+    const key = e.key.toLowerCase();
+    if (['escape','enter','tab','arrowup','arrowdown'].includes(key) && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (key === 'escape') return close();
+      if (key === 'enter' || key === 'tab') return insertMention(choices[active], true);
+      active = (active + (key === 'arrowup' ? -1 : 1) + choices.length) % choices.length;
+      return highlight();
+    }
+    if (['arrowleft','arrowright','home','end'].includes(key)) close();
+  }
+  function onInput(event) {
+    if (getRich() || event.detail === 'attachments') return;
+    if (event.isComposing) return close();
+    const { selectionStart, selectionEnd, selectionDirection } = field;
+    const changes = event.isTrusted ? mentionChanges(field.value, members) : [];
+    for (const { start, end, name } of changes.reverse()) field.setRangeText('@' + name, start, end);
+    if (changes.length) field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    suggest();
+  }
+  field.setAttribute('aria-autocomplete', 'list');
+  field.setAttribute('aria-controls', id);
+  field.addEventListener('input', onInput, true);
+  field.addEventListener('compositionend', onInput);
+  field.addEventListener('click', suggest);
+  field.addEventListener('blur', e => { if (!menu.contains(e.relatedTarget)) close(); });
+  field.addEventListener('keydown', keydown, true);
+  return { menu, close, offer, keydown, insertMention };
+}
+
+
+return { renderMarkdown, markdownPreviewRuns, renderPreviewRuns, mentionRanges, mentionControls };
 }

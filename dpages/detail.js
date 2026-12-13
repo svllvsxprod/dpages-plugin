@@ -138,24 +138,93 @@ const { create, read, leaveTask, richText } = (() => {
       values, validate, sync,
     };
   }
-  function richText(text, embed) {
-    return renderMarkdown(
-      {
-        members: board.users,
-        h(tag, attrs, ...children) {
-          const node = el(tag);
-          for (const [key, value] of Object.entries(attrs)) if (value != null) node.setAttribute(key, value);
-          node.append(...children.flat(Infinity));
-          if (tag === 'a')
-            node.onclick = (e) => {
-              e.preventDefault();
-              act(() => rpc('ui/open-link', { url: node.href }));
-            };
-          return node;
-        },
-      },
-      text, embed,
-    );
+  function markdownNode(tag, attrs, ...children) {
+    const node = el(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2).toLowerCase(), value);
+      else if (value != null && value !== false) node.setAttribute(key, value);
+    }
+    node.append(...children.flat(Infinity));
+    if (tag === 'a')
+      node.onclick = (e) => {
+        e.preventDefault();
+        act(() => rpc('ui/open-link', { url: node.href }));
+      };
+    return node;
+  }
+  function richText(text, embed, onMention) {
+    return renderMarkdown({ members: board.users, h: markdownNode, onMention }, text, embed);
+  }
+  // Keep both types of popup inside the MCP viewport, including narrow sidebars
+  // and the linked-task dialog. Only a mounted popup owns scroll listeners.
+  function showPopup(anchor, popup) {
+    const host = anchor.closest('dialog') || main;
+    if (popup.parentNode === host) return;
+    host.append(popup);
+    const events = new AbortController();
+    const observer = new MutationObserver(() => {
+      if (anchor.isConnected && popup.isConnected && !popup.hidden) return;
+      observer.disconnect();
+      events.abort();
+      popup.remove();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(popup, { attributes: true, attributeFilter: ['hidden'] });
+    function place() {
+      const r = anchor.getBoundingClientRect();
+      const below = innerHeight - r.bottom - 12, above = r.top - 12;
+      const up = below < 160 && above > below;
+      popup.style.left = Math.max(8, Math.min(r.left, innerWidth - popup.offsetWidth - 8)) + 'px';
+      popup.style.maxHeight = Math.max(64, Math.min(232, up ? above : below)) + 'px';
+      popup.style.top = up ? 'auto' : Math.max(8, r.bottom + 4) + 'px';
+      popup.style.bottom = up ? Math.max(8, innerHeight - r.top + 4) + 'px' : 'auto';
+    }
+    place();
+    window.addEventListener('resize', place, { signal: events.signal });
+    document.addEventListener('scroll', place, { capture: true, signal: events.signal });
+  }
+  function mentionField(field) {
+    const { menu, insertMention } = mentionControls({ members: board.users, h: markdownNode }, field);
+    menu.classList.add('dt-mention-popup');
+    for (const type of ['input','compositionend','click']) {
+      field.addEventListener(type, () => {
+        if (!menu.hidden && field.isConnected && document.activeElement === field) showPopup(field, menu);
+      });
+    }
+    field.insertMention = insertMention;
+    return field;
+  }
+  function mentionActions(event, name) {
+    const anchor = event.currentTarget;
+    const draft = main.querySelector('.dt-compose-inline > textarea');
+    const reply = btn('Упомянуть в комментарии', () => {
+      menu.remove();
+      draft.insertMention(name);
+      draft.scrollIntoView({ block: 'center' });
+    });
+    const chat = btn('Написать сообщение', () => {
+      menu.remove();
+      return leaveTask(() => openComms('chat', name));
+    });
+    chat.disabled = name === board.user;
+    const menu = group('div', 'dt-mention-popup', reply, chat);
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', '@' + name);
+    for (const item of [reply, chat]) item.setAttribute('role', 'menuitem');
+    menu.onmousedown = e => e.preventDefault();
+    menu.onfocusout = e => { if (!menu.contains(e.relatedTarget)) menu.remove(); };
+    menu.onkeydown = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        menu.remove();
+        focusField(anchor);
+      } else if (['ArrowDown', 'ArrowUp'].includes(e.key)) {
+        e.preventDefault();
+        focusField(!chat.disabled && e.target === reply ? chat : reply);
+      }
+    };
+    showPopup(anchor, menu);
+    focusField(reply);
   }
   function taskBody(text, items, id) {
     const attachments = items || [], shown = new Set(), links = el('div', null, 'dt-files');
@@ -181,7 +250,7 @@ const { create, read, leaveTask, richText } = (() => {
         if (matches.length === 1) file = matches[0];
       }
       if (file) return imageCandidate(file) ? picture(file) : btn(file.name, open);
-    });
+    }, mentionActions);
     const previews = attachments.filter(f => imageCandidate(f) && !shown.has(f.id)).map(picture);
     for (const item of attachments) {
       const link = action(item.name, 'external', open);
@@ -274,7 +343,7 @@ const { create, read, leaveTask, richText } = (() => {
     const comments = activity.filter((c) => c.type === 'comment');
     const edits = new Map();
     function editOwn(c) {
-      const editor = input('Изменить комментарий', c.text, 32000, true);
+      const editor = mentionField(input('Изменить комментарий', c.text, 32000, true));
       const picked=pickedAttachments('Прикрепить файл к изменённому комментарию',(c.attachments||[]).length);
       picked.acceptDrops(editor);
       const cancel = btn('Отмена', () => { edits.delete(c.id); paint(); });
@@ -303,7 +372,7 @@ const { create, read, leaveTask, richText } = (() => {
     }
     const list = el('div', null, 'dt-thread'),
       count = el('span', null, 'dt-count');
-    const draft = input('Комментарий · @участник', '', 32000, true);
+    const draft = mentionField(input('Комментарий · @участник', '', 32000, true));
     const picked=pickedAttachments('Прикрепить файл к комментарию');
     picked.acceptDrops(draft);
     const reply = el('div', null, 'dt-reply');
@@ -437,7 +506,7 @@ const { create, read, leaveTask, richText } = (() => {
       const { box, body, run } = dialog(title);
       const state = drafts.get(title) || { name: '', requestId: crypto.randomUUID() };
       drafts.set(title, state);
-      const draft = input(child ? 'Название подзадачи' : 'Название задачи', state.name, 150);
+      const draft = mentionField(input(child ? 'Название подзадачи' : 'Название задачи', state.name, 150));
       draft.oninput = () => { state.name = draft.value; };
       const submit = action('Создать и привязать', 'check', () => run(async () => {
         const name = draft.value.trim();
@@ -613,8 +682,8 @@ const { create, read, leaveTask, richText } = (() => {
     const links = task ? relations(() => task, dependencyWarning) : null;
     detail = task?.id || null;
     const requestId = crypto.randomUUID();
-    const title = input('Название задачи', task?.title, 150);
-    const desc = input('Описание · Markdown', task?.description, 32000, true);
+    const title = mentionField(input('Название задачи', task?.title, 150));
+    const desc = mentionField(input('Описание · Markdown', task?.description, 32000, true));
     const project = select(
       'Проект',
       [['', 'Без проекта'], ...projects()],
@@ -671,8 +740,23 @@ const { create, read, leaveTask, richText } = (() => {
       titleEditor.hidden = true;
       heading.hidden = false;
       heading.setAttribute('aria-label', task.title);
-      heading.replaceChildren(titleButton);
-      titleButton.replaceChildren(el('span', task.title), icon('edit'));
+      const ranges = mentionRanges(task.title, board.users);
+      if (ranges.length) {
+        // Keep the title's edit button separate from the interactive logins.
+        heading.replaceChildren();
+        let cursor = 0;
+        for (const { start, end, name } of ranges) {
+          heading.append(task.title.slice(cursor, start), markdownNode('button', {
+            type: 'button', class: 'md-mention', 'aria-haspopup': 'menu', onClick: e => mentionActions(e, name),
+          }, '@' + name));
+          cursor = end;
+        }
+        titleButton.replaceChildren(icon('edit'));
+        heading.append(task.title.slice(cursor), ' ', titleButton);
+      } else {
+        heading.replaceChildren(titleButton);
+        titleButton.replaceChildren(el('span', task.title), icon('edit'));
+      }
       focusField(titleButton);
     }
     const titleButton = btn('', () => {

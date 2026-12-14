@@ -1,4 +1,6 @@
 const paths={
+  expand:'M4 14v6h6M20 10V4h-6M4 20 20 4',
+  shrink:'M10 20v-6H4M14 4v6h6M10 14 4 20M14 10l6-6',
   theme:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 3v18m3-15v12m3-10v8',
   sliders:'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
   up:'M12 20V4m-7 7 7-7 7 7',star:'m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z',
@@ -32,8 +34,10 @@ function avatar(name){
 }
 let scope='main',layout='board';
 function followStage(status){
-  if(status==='backlog')scope='backlog';
-  else if(scope==='backlog')scope='main';
+  if(scope==='backlog'&&status!=='backlog'){
+    scope='main';
+    if(stateFilter==='backlog')stateFilter='';
+  }
 }
 const collapsed=new Map();
 function control(label,glyph,action,cls=''){
@@ -118,7 +122,12 @@ function show(data){
   const backlogCount=el('span',null,'count');
   const explanation=el('p','Здесь хранятся идеи и задачи без обязательств по срокам. Чтобы запланировать задачу, откройте её и выберите этап «В планах».','backlog-hint');
   for(const [label,value] of [['Основные','main'],['Мои','mine'],['Бэклог','backlog']]){
-    const tab=btn(label,()=>{scope=value;render()});
+    const tab=btn(label,()=>{
+      if(value==='backlog'||scope==='backlog'||stateFilter==='cancelled'){
+        stateFilter=value==='backlog'?'backlog':'';
+        scope=value;show(board);
+      }else{scope=value;render()}
+    });
     tab.dataset.scope=value;
     if(value==='backlog')tab.append(backlogCount);
     tabs.append(tab);
@@ -130,14 +139,13 @@ function show(data){
   const active=el('span',null,'filter-count');toggleOptions.append(active);
   filters.append(toggleOptions);
   const clear=btn('Сбросить фильтры',()=>{
-    if(scope==='mine')scope='main';
+    scope='main';
     query=filter=assignedTo=priorityFilter=stateFilter='';activeTags=[];tagMode='any';favoritesOnly=false;show(board);
   },'clear-filters');
   const applied=group('div','applied',el('span'),clear);
   function render(){
     const backlog=scope==='backlog',mine=scope==='mine';
     explanation.hidden=!backlog;
-    views.hidden=backlog;
     for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.scope===scope));
     [...views.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(layout===(i?'list':'board'))));
     const needle=query.trim().toLowerCase().replace(/^[#№]\s*/,'');
@@ -165,27 +173,26 @@ function show(data){
     const favorites=new Set(board.projects.filter(p=>p.favorite).map(p=>p.id));
     const matching=board.tasks.filter(t=>(!filter||(filter==='@none'?!t.projectId:t.projectId===filter))&&
       (!assignedTo||(assignedTo==='@none'?!t.assignees.length:t.assignees.includes(assignedTo)))&&
-      (!priorityFilter||(t.priority||'none')===priorityFilter)&&matchesState(t)&&(!favoritesOnly||favorites.has(t.projectId))&&
+      (!priorityFilter||(t.priority||'none')===priorityFilter)&&(!favoritesOnly||favorites.has(t.projectId))&&
       (tagMode==='untagged'?!t.tags?.length:!activeTags.length||activeTags[tagMode==='all'?'every':'some'](tag=>t.tags?.includes(tag)))&&
       [t.title,t.description,'#'+t.number,names.get(t.projectId),...t.assignees,...(t.tags||[])].join(' ').toLowerCase().includes(needle)).sort(compareTasks);
     backlogCount.textContent=String(matching.filter(t=>t.status==='backlog').length);
-    const visible=matching.filter(t=>(t.status==='backlog')===backlog&&(!mine||t.assignees.includes(board.user)));
-    count.textContent=String(visible.length);grid.className='board '+(backlog||layout==='list'?'as-list':'');grid.replaceChildren();
-    if(!visible.length){
+    const includeStage=key=>{
+      if(Object.hasOwn(stages,stateFilter))return key===stateFilter;
+      return key!=='backlog'&&key!=='cancelled';
+    };
+    const visible=matching.filter(t=>includeStage(t.status)&&matchesState(t)&&(!mine||t.assignees.includes(board.user)));
+    count.textContent=String(visible.length);grid.className='board '+(layout==='list'?'as-list':'');grid.replaceChildren();
+    if(!visible.length && (layout==='list'||(!applied.hidden&&!Object.hasOwn(stages,stateFilter)))){
       const restricted=!applied.hidden;
       const empty=group('div','no-results',icon('board'),el('b',restricted?'По этим условиям задач нет':'Пока нет задач'));
       if(restricted)empty.append(el('span','Измените условия поиска или сбросьте фильтры.'));
       else empty.append(el('span',backlog?'Нажмите «Новая задача», чтобы сохранить идею.':'Создайте первую задачу и назначьте исполнителей.'));
       grid.append(empty);return;
     }
-    if(backlog){
-      grid.append(...visible.map(t=>taskCard(t,names.get(t.projectId)||'Без проекта',index,children)));
-      return;
-    }
     for(const [key,[label,color]] of Object.entries(stages)){
-      if(key==='backlog'||(Object.hasOwn(stages,stateFilter)&&stateFilter!==key))continue;
+      if(!includeStage(key))continue;
       const tasks=visible.filter(t=>t.status===key);
-      if(!tasks.length && (key==='paused'||key==='cancelled'))continue;
       const col=el('section',null,'lane');col.dataset.stage=key;col.style.setProperty('--dot',color);
       const body=el('div',null,'stack');body.id='lane-'+key;
       const toggle=btn('',()=>{collapsed.set(key,!body.hidden);fold()},'lane-title');

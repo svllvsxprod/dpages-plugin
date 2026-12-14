@@ -387,6 +387,7 @@ const { create, read, leaveTask, richText } = (() => {
           action('Отменить', 'close', () => respond(null), 'dt-quiet'),
         );
       focusField(draft);
+      if (c) draft.scrollIntoView({block:'center'});
     }
     function paint() {
       list.replaceChildren();
@@ -406,7 +407,12 @@ const { create, read, leaveTask, richText } = (() => {
         const head = group(
           'div',
           'dt-author',
-          el('b', c.author),
+          board.users.includes(c.author)
+            ? markdownNode('button', {
+                type:'button', class:'dt-author-action', 'aria-haspopup':'menu',
+                onClick:event => mentionActions(event, c.author),
+              }, c.author)
+            : el('b', c.author),
           el('time', date + (c.editedAt ? ' · изменён' : '')),
         );
         const content = group('div', 'dt-message', head);
@@ -446,11 +452,50 @@ const { create, read, leaveTask, richText } = (() => {
         if (!comments.some((old) => old.id === c.id)) comments.push(c);
         requestId = crypto.randomUUID();
         draft.value = '';picked.clear();
+        if (expanded) resize(false);
         respond(null);
         paint();
       },
       'primary',
     );
+    const expand = control('Развернуть редактор', 'expand', () => {
+      resize(!expanded);
+      focusField(draft);
+      draft.scrollIntoView({block:'nearest'});
+    }, 'dt-icon');
+    draft.id = 'dt-comment-' + crypto.randomUUID();
+    expand.setAttribute('aria-controls', draft.id);
+    expand.setAttribute('aria-expanded', 'false');
+    const composer = group('div','dt-compose-inline',
+      group('div','dt-heading', markdownNode('label', {for:draft.id}, 'Комментарий'), expand),
+      draft, picked.node, send);
+    let expanded = null;
+    function resize(open) {
+      expanded?.abort();
+      expanded = null;
+      composer.classList.toggle('dt-expanded', open);
+      expand.title = open ? 'Свернуть редактор' : 'Развернуть редактор';
+      expand.setAttribute('aria-label', expand.title);
+      expand.setAttribute('aria-expanded', String(open));
+      expand.replaceChildren(icon(open ? 'shrink' : 'expand'));
+      if (!open) return;
+      expanded = new AbortController();
+      const { signal } = expanded;
+      const mounted = new MutationObserver(() => {
+        if (!composer.isConnected) resize(false);
+      });
+      mounted.observe(main, {childList:true, subtree:true});
+      signal.addEventListener('abort', () => mounted.disconnect(), {once:true});
+      document.addEventListener('pointerdown', e => {
+        if (!composer.contains(e.target) && !e.target.closest('.dt-mention-popup')) resize(false);
+      }, {capture:true, signal});
+      document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open]')) return;
+        e.preventDefault();
+        resize(false);
+        focusField(draft);
+      }, {signal});
+    }
     draft.onkeydown = (e) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
         e.preventDefault();
@@ -465,7 +510,7 @@ const { create, read, leaveTask, richText } = (() => {
         group('div', 'dt-heading', el('h3', 'Обсуждение'), count),
         list,
         reply,
-        group('div','dt-compose-inline', draft,picked.node,send),
+        composer,
       ),
       dirty: () => !!draft.value.trim() || picked.files.length>0 || edits.size>0,
     };
@@ -478,6 +523,7 @@ const { create, read, leaveTask, richText } = (() => {
       entry = {};
       board.tasks.push(entry);
     }
+    entry.taskAuthor = t.taskAuthor || t.author;
     for (const key of ['id', 'number', 'title', 'projectId', 'status', 'revision', 'parentId', 'dependsOn', 'relatedIds', 'tags', 'watchers'])
       entry[key] = t[key];
   }
@@ -690,6 +736,10 @@ const { create, read, leaveTask, richText } = (() => {
       task ? task.projectId || '' : filter==='@none'?'':filter || '',
       {searchable:true},
     );
+    const authorName = task ? task.taskAuthor || task.author || '' : board.user;
+    const authors = board.users.map(name => [name, name]);
+    if (!board.users.includes(authorName)) authors.unshift([authorName, authorName || 'Не указан']);
+    const author = select('Автор', authors, authorName, { searchable:true });
     const status = select(
       'Этап',
       Object.entries(stages).map(([id, v]) => [id, v[0]]),
@@ -796,6 +846,7 @@ const { create, read, leaveTask, richText } = (() => {
         title: title.value.trim(),
         description: desc.value.trim(),
         projectId: project.value || null,
+        taskAuthor: author.value,
         status: status.value,
         priority: priority.value,
         dueDate: date.value,
@@ -869,6 +920,7 @@ const { create, read, leaveTask, richText } = (() => {
       'div',
       'dt-block dt-settings',
       field('Проект', project),
+      field('Автор', author),
       group('div', 'dt-field', field('Этап', status), dependencyWarning),
       field('Приоритет', priority),
       field('Срок', date),

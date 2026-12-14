@@ -212,9 +212,16 @@ button.primary {background:var(--brand);color:var(--brand-ink);border-radius:9px
 .lane[data-stage=paused] .dot::before {content:"";width:2px;height:6px;border-inline:2px solid}
 .lane[data-stage=cancelled] .dot::before {content:"×";font:700 11px/1 system-ui}
 .board > .lane:only-child {grid-column:1/-1}
-@media(min-width:1000px){
-  .board:not(.as-list) > .lane:nth-child(n+5) {grid-column:span 2}
-  .board:not(.as-list) > .lane:nth-child(5):last-child {grid-column:1/-1}
+@media(min-width:571px) and (max-width:999px){
+  .board:not(.as-list) > .lane:nth-child(5) {grid-column:1/-1}
+}
+@media(min-width:1000px) and (max-width:1199px){
+  .board:not(.as-list):has(> .lane:nth-child(5)) {grid-template-columns:repeat(6,minmax(0,1fr))}
+  .board:not(.as-list):has(> .lane:nth-child(5)) > .lane {grid-column:span 2}
+  .board:not(.as-list):has(> .lane:nth-child(5)) > .lane:nth-child(n+4) {grid-column:span 3}
+}
+@media(min-width:1200px){
+  .board:not(.as-list) {grid-template-columns:repeat(5,minmax(0,1fr))}
 }
 .stack:not([hidden]) {gap:0}
 .empty-stage {border:0;padding:16px;font-size:13px}

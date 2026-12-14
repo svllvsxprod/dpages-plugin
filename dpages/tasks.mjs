@@ -60,6 +60,7 @@ const projectId = { type: ['string', 'null'], description: 'Project ID, or null 
 const parentId = { ...id, type: ['string', 'null'], description: 'Direct parent task ID in the same project. Listing a specific parent returns children oldest first. Use null for a root task. Creation inherits the parent project when omitted.' };
 const links = description => ({ type: 'array', items: id, uniqueItems: true, description });
 const taskFields = {
+  taskAuthor: string('Team username displayed as task author. Omit to use the current user on creation or retain the author on update. Does not change the historical creator.', {minLength:1}),
   watchers, tags,
   parentId,
   dependsOn: links('Replace outgoing prerequisite IDs. Cross-project allowed. Dependencies are advisory. Omit to preserve.'),

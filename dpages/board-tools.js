@@ -3,7 +3,7 @@ const displayKey=()=>{const host=new URL(board.url).origin;return 'dpages.displa
 let optionsOpen=false,assignedTo='',priorityFilter='',stateFilter='';
 const priorityLabels={urgent:'Срочный',high:'Высокий',normal:'Обычный',low:'Низкий',none:'Без приоритета'};
 const stateLabels={active:'Активные',today:'На сегодня',soon:'Ближайшие 3 дня',
-  ...Object.fromEntries(Object.entries(stages).filter(([id])=>id!=='backlog').map(([id,[label]])=>[id,label])),
+  ...Object.fromEntries(Object.entries(stages).map(([id,[label]])=>[id,label])),
   blocked:'Ждут выполнения',late:'Просрочены'};
 let preferences,activeTags=[],tagMode="any",favoritesOnly=false;
 function loadPreferences(){
@@ -36,7 +36,12 @@ function boardOptions(render){
   const state=select('Состояние',[['','Все состояния'],...Object.entries(stateLabels)],stateFilter);
   person.onchange=()=>{assignedTo=person.value;render()};
   priority.onchange=()=>{priorityFilter=priority.value;render()};
-  state.onchange=()=>{stateFilter=state.value;render()};
+  state.onchange=()=>{
+    stateFilter=state.value;
+    if(stateFilter==='backlog')scope='backlog';
+    else if(scope==='backlog')scope='main';
+    render();
+  };
   const sort=select('Сортировка',[['created','По дате создания'],['deadline','По дедлайну'],['priority','По приоритету']],preferences.sort);
   sort.onchange=()=>{preferences.sort=sort.value;savePreferences();render()};
   const direction=control('Направление сортировки','up',()=>{

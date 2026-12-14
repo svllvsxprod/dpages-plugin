@@ -270,6 +270,11 @@
   flex: 1;
   gap: 6px;
 }
+.dt-author .dt-author-action {
+  background:none; color:var(--accent); font-weight:650; padding:0;
+  border:0; min-height:24px; overflow-wrap:anywhere; max-width:100%;
+}
+.dt-author .dt-author-action:hover { text-decoration:underline; }
 .dt-author time {
   font-size: 12px;
 }
@@ -590,6 +595,8 @@ dp-picture img, .dt-gallery img { display:block; width:auto; height:auto; max-wi
 .dt-pick span { overflow-wrap:anywhere; }
 .dt-pick-group [role=status]:empty, .dt-picks:empty { display:none; }
 .dt-compose-inline { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; }
+.dt-compose-inline > .dt-heading { grid-column:1 / -1; justify-content:space-between; font-weight:600; }
+.dt-compose-inline.dt-expanded > textarea { min-height:clamp(140px,45vh,600px); }
 .dt-compose-inline > textarea { grid-column:1 / -1; width:100%; min-height:65px; resize:vertical; }
 .dt-compose-inline .dt-pick-group { display:contents; }
 .dt-compose-inline .dt-pick-group :is(.dt-picks,[role=status]) { grid-column:1 / -1; order:1; }

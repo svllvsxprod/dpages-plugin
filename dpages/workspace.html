@@ -48,9 +48,23 @@ function rpc(method,params={}){
 function error(e){
   if(tornDown)return;
   if(e.retryable){connection.failed();return}
+  if(e.status===401){
+    $('#error').textContent=e.message;
+    main.replaceChildren(group('section','no-results',icon('external'),el('b','Вход в delsteg'),
+      el('span','Подтвердите подключение в браузере.'),btn('Войти через браузер',openLogin,'primary')));
+    return;
+  }
   if(!board)main.replaceChildren(group('section','no-results',icon('refresh'),el('b','Не удалось открыть delsteg'),
     el('span','Проверьте подключение и вход в delsteg.'),btn('Попробовать снова',reload,'primary')));
   $('#error').textContent=e.message;
+}
+async function openLogin(){
+  const link=await call('login');
+  if(link.connected)return reload();
+  const open=()=>rpc('ui/open-link',{url:link.url});
+  main.replaceChildren(group('section','no-results',icon('external'),el('b','Метка запроса · '+link.match),
+    el('span',link.message),btn('Я подтвердил вход',openLogin,'primary'),btn('Открыть снова',open)));
+  await open();
 }
 async function act(fn){
   if(busy)return;
@@ -135,7 +149,7 @@ addEventListener('message',e=>{
   }
 });
 async function initializeFrame(){
-  const result=await rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.10.6'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'});
+  const result=await rpc('ui/initialize',{appInfo:{name:'delsteg',version:'1.11.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']},protocolVersion:'2026-01-26'});
   if(tornDown)return;
   connection.ready();
   applyTheme(result.hostContext);

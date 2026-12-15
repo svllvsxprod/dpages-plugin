@@ -72,6 +72,7 @@ export async function selectServer(value) {
   await privateDirectory(home);
   activeOrigin();
   if (target !== origin) {
+    await store('pairing', null);
     await lock((await stored('session'))?.token);
     await store('communications', null);
   }
@@ -206,7 +207,7 @@ export async function save(input, bytes) {
 
 export function loginRequired() {
   return Object.assign(new Error(
-    'Войдите в delsteg в локальном терминале командой ' + cli('login') + '. Пароль и код вводите только там.',
+    'Для входа вызовите dpages_login. Подтвердите подключение на сайте delsteg. Пароль и код в чат не отправляйте.',
   ),{status:401});
 }
 

@@ -36,4 +36,4 @@ function run(args) {
 }
 run(['plugin', 'marketplace', 'add', './']);
 run(['plugin', client === 'codex' ? 'add' : 'install', 'dpages@dpages-team']);
-console.log('Перезапустите приложение. Для входа выполните в этой папке node dpages/server.mjs login');
+console.log('Перезапустите приложение. Для входа попросите в чате «Войти в delsteg» и подтвердите подключение в браузере.');

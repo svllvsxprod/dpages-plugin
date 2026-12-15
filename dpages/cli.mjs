@@ -84,6 +84,7 @@ export async function command(action) {
     });
     await lock(saved?.token);
     await store('communications', null);
+    await store('pairing', null);
     await store('session', session);
     console.log('Вход выполнен. ' + session.user + ' · Папка обмена ' + dir);
     return;
@@ -91,6 +92,7 @@ export async function command(action) {
   if (action === 'lock' || action === 'logout') {
     await lock(saved?.token);
     if (action === 'logout') {
+      await store('pairing', null);
       if (saved)
         await request('/api/logout', saved.token, { method: 'POST', body: {} }).catch((error) => {
           if (error.status !== 401)

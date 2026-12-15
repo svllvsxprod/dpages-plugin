@@ -40,7 +40,7 @@ node update.mjs status codex
 
 ## Откуда берётся обновление
 
-* Установка с сайта хранит каталог в `~/.dpages-updates/codex/marketplace` или `~/.dpages-updates/claude/marketplace`. Git не нужен. Вход при первой установке доступен через `node ~/.dpages-updates/codex/marketplace/dpages/server.mjs login`.
+* Установка с сайта хранит каталог в `~/.dpages-updates/codex/marketplace` или `~/.dpages-updates/claude/marketplace`. Git не нужен. Попросите в чате «Войти в delsteg». Резервный вход доступен через `node ~/.dpages-updates/codex/marketplace/dpages/server.mjs login`.
 * Если раньше подключили распакованный ZIP, оставьте исходную папку на месте. Проверка заменяет в ней подпапку dpages. При переименовании она также обновляет два описания каталога для Codex и Claude Code, если они совпадают с исходными. При локальных правках обновление остановится. Используйте отдельный каталог для установки, чтобы не затронуть разрабатываемые исходники.
 * Codex с официальным Git-каталогом сохраняет его подключение. Для него нужны доступ и к сайту, и к GitHub. Закреплённая версия и локальные изменения могут остановить обновление.
 * В Claude Code с Git откройте `/plugin` → Marketplaces → dpages-team → Enable auto-update. Это [штатное обновление при запуске Claude Code](https://code.claude.com/docs/en/discover-plugins#turn-auto-update-on-or-off-for-a-marketplace). Для локальной установки сценарий поддерживает пользовательскую область user.
